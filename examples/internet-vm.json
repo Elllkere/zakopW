@@ -1,0 +1,15 @@
+{
+  "RootsPEM": "roots.pem",
+  "Paths": [
+    {"Source": "10.77.0.10", "Gateway": "10.77.0.2"},
+    {"Source": "fd77::10", "Gateway": "fd77::2"},
+    {"Source": "10.78.0.10", "Gateway": "10.78.0.2"},
+    {"Source": "fd78::10", "Gateway": "fd78::2"}
+  ],
+  "Targets": [
+    {"Host": "www.google.com", "IP": "203.0.113.81", "Path": "/generate_204"},
+    {"Host": "www.google.com", "IP": "2001:db8:77::81", "Path": "/generate_204"},
+    {"Host": "example.com", "IP": "203.0.113.82", "Path": "/", "Marker": "<title>Example Domain</title>"},
+    {"Host": "example.com", "IP": "2001:db8:77::82", "Path": "/", "Marker": "<title>Example Domain</title>"}
+  ]
+}

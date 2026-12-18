@@ -1,0 +1,26 @@
+{
+ "name": "zakopw-desktop",
+ "private": true,
+ "version": "0.3.0",
+ "type": "module",
+ "scripts": {
+  "build": "vue-tsc --noEmit && vite build",
+  "icons": "node icons.mjs",
+  "dev": "vite",
+  "test": "node test.mjs"
+ },
+ "dependencies": {
+  "@fontsource-variable/manrope": "^5.2.0",
+  "lucide-vue-next": "0.545.0",
+  "vue": "^3.5.0"
+ },
+ "devDependencies": {
+  "@resvg/resvg-js": "^2.6.2",
+  "@vitejs/plugin-vue": "^6.0.0",
+  "playwright-core": "^1.56.0",
+  "prettier": "3.6.2",
+  "typescript": "~5.9.3",
+  "vite": "^7.2.0",
+  "vue-tsc": "^3.1.0"
+ }
+}

@@ -1,0 +1,7 @@
+{
+ "mode":"selective",
+ "server":"10.0.2.15:1080",
+ "resolver":"10.0.2.3",
+ "prefixes":[],
+ "domains":[]
+}
