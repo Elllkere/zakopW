@@ -1,9 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 
-// rsrc numbers the manifest 1, the icon group 2 and its images 3+.
-// Wails v2.17.3 loads RT_GROUP_ICON 3. IDs are local to each resource type.
-// Change the sole group ID before linking, never the individual RT_ICONs.
+// Keep the default group at Wails ID 3. RT_ICON images have a separate ID space.
 const path = new URL('./rsrc_windows_amd64.syso', import.meta.url)
 const coff = readFileSync(path)
 assert.equal(coff.readUInt16LE(0), 0x8664)
@@ -19,7 +17,7 @@ assert.ok(icons)
 const group = coff.readUInt32LE(icons + 4)
 assert.ok(group >= 0x80000000)
 const ids = entries(root + (group & 0x7fffffff))
-assert.equal(ids.length, 1)
+assert.equal(ids.length, 3)
 assert.equal(coff.readUInt32LE(ids[0]), 2)
-coff.writeUInt32LE(3, ids[0])
+ids.forEach((offset, index) => coff.writeUInt32LE(3 + index, offset))
 writeFileSync(path, coff)

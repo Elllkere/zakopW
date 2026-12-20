@@ -7,6 +7,13 @@ import (
 	"testing"
 )
 
+func (p Plan) testCore(port int) Object {
+	cfg, e := p.XrayCore(port, true)
+	if e != nil {
+		panic(e)
+	}
+	return cfg
+}
 func fixture() Config {
 	return Config{Mode: "selective", Server: netip.MustParseAddrPort("10.77.0.10:1080"), Resolver: netip.MustParseAddr("10.77.0.53")}
 }
@@ -20,9 +27,9 @@ func TestDNSNamespaces(t *testing.T) {
 	if !slices.Equal(p.DNSNamespaces(), []string{".cdn.example.test", ".games.example.test", "cdn.example.test", "voice.example.test"}) {
 		t.Fatal(p.DNSNamespaces())
 	}
-	for port, core := range map[int]Object{15353: p.Core(), 53: p.SystemDNSCore()} {
+	for port, core := range map[int]Object{15353: p.testCore(15353), 53: p.testCore(53)} {
 		in := core["inbounds"].([]Object)
-		if len(in) != 2 || in[0]["auto_route"] != false || in[1]["listen"] != "127.0.0.1" || in[1]["listen_port"] != port {
+		if len(in) != 2 || in[0]["settings"].(Object)["autoSystemRoutingTable"] != nil || in[1]["listen"] != "127.0.0.1" || in[1]["port"] != port {
 			t.Fatal(in)
 		}
 	}
@@ -36,11 +43,11 @@ func TestHybridProfile(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	tun := p.Core()["inbounds"].([]Object)[0]
-	if p.Core()["route"].(Object)["auto_detect_interface"] != false {
+	tun := p.testCore(15353)["inbounds"].([]Object)[0]
+	if tun["settings"].(Object)["autoOutboundsInterface"] != nil {
 		t.Fatal("hybrid must follow Windows routes")
 	}
-	if len(p.Routes) != 3 || p.Routes.Contains(netip.MustParseAddr("203.0.113.21")) || tun["auto_route"] != false || tun["stack"] != "gvisor" {
+	if len(p.Routes) != 3 || p.Routes.Contains(netip.MustParseAddr("203.0.113.21")) || tun["settings"].(Object)["autoSystemRoutingTable"] != nil || tun["protocol"] != "tun" {
 		t.Fatalf("invalid hybrid plan %+v", p)
 	}
 	c.Mode = "global"
@@ -50,7 +57,7 @@ func TestHybridProfile(t *testing.T) {
 		t.Fatal("global accepted process")
 	}
 	c.Mode = "selective"
-	for _, s := range []string{"app.exe", "C:\\*\\app.exe", "C:\\a\\..\\app.exe", "C:\\app.exe:alt.exe", "\\\\host\\app.exe", "C:\\app\\SiNg-BoX.exe", "C:\\zakopw.exe", "C:\\wfp-route.exe"} {
+	for _, s := range []string{"app.exe", "C:\\*\\app.exe", "C:\\a\\..\\app.exe", "C:\\app.exe:alt.exe", "\\\\host\\app.exe", "C:\\app\\XrAy.exe", "C:\\zakopw.exe", "C:\\wfp-route.exe"} {
 		c.Process = s
 		if _, e = Compile(c); e == nil {
 			t.Errorf("accepted %q", s)
@@ -85,19 +92,13 @@ func TestNoFallback(t *testing.T) {
 		t.Fatal(e)
 	}
 	check := func(p Plan, global bool) {
-		if p.Core()["route"].(Object)["auto_detect_interface"] != true {
-			t.Fatal("ordinary profiles must retain loop prevention")
-		}
-		tun := p.Core()["inbounds"].([]Object)[0]
-		if tun["auto_route"] != global || tun["strict_route"] != global {
-			t.Fatal(tun)
-		}
-		if !global && tun["dns_mode"] != "disabled" {
+		tun := p.testCore(15353)["inbounds"].([]Object)[0]["settings"].(Object)
+		if (tun["autoSystemRoutingTable"] != nil) != global || (tun["autoSystemWfpBlockLeak"] != nil) != global || (tun["dns"] != nil) != global {
 			t.Fatal(tun)
 		}
 	}
 	check(p, false)
-	if len(p.Routes) != 0 || len(p.Core()["inbounds"].([]Object)) != 1 {
+	if len(p.Routes) != 0 || len(p.testCore(15353)["inbounds"].([]Object)) != 2 {
 		t.Fatal("empty policy should capture nothing")
 	}
 	c.Mode = "global"

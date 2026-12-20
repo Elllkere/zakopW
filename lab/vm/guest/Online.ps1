@@ -2,14 +2,7 @@
 if($env:COMPUTERNAME -ne 'ZAKOPW-LAB' -or !(Test-Path C:\Lab\guest.marker) -or $backup.MacAddress -ne '52-54-00-78-00-10'){throw 'Guest only'}
 function Test-Web($phase,$adapter){
     Assert-Link $adapter $phase
-    # sing-box processes the default-interface notification after Windows
-    # updates the routes. Record that boundary before opening fresh sockets.
-    for($i=0;$i -lt 60;$i++){
-        $last=Get-Content tun.err | Where-Object {$_ -like '*network: updated default interface*'} | Select-Object -Last 1
-        if($last -like "*, index $($adapter.ifIndex)"){break}
-        Start-Sleep -Milliseconds 100
-    }
-    if($i -eq 60){throw "No core acknowledgement $phase"}
+    # Selective follows Windows directly. Verify both interfaces with fresh probes.
     Record-Hybrid "CORE $phase $($adapter.ifIndex)"
     Start-Sleep -Milliseconds 200
     foreach($app in 'direct','selected'){

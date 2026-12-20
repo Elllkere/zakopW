@@ -22,6 +22,8 @@ try {
     }
     Start-Sleep -Seconds 5
     Get-NetIPAddress -InterfaceIndex $nic.ifIndex | ForEach-Object {Record-LabLine "NIC $($_.IPAddress) $($_.AddressState)"}
+    Copy-Item "$PSScriptRoot\bin\*" C:\Lab\bin -Force
+    Copy-Item "$PSScriptRoot\roots.pem" C:\Lab -Force
     Copy-Item "$PSScriptRoot\check.exe" .\check.exe -Force
     Copy-Item "$PSScriptRoot\zakopw.exe" .\zakopw.exe -Force
     $options=@()

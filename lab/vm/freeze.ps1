@@ -6,7 +6,7 @@ try {
         if (Test-Path $item){throw "Already exists: $item"}
     }
     $status=Get-Content verify.serial.log -Raw
-    if($status -notmatch 'READY render, sing-box check, WFP AppID' -or $status -notmatch 'SecureBoot=True' -or
+    if($status -notmatch 'READY render, xray check, WFP AppID' -or $status -notmatch 'SecureBoot=True' -or
        (Get-Content verify.qmp.log -Raw) -notmatch 'guest-shutdown'){throw 'Not ready for freeze'}
     & ..\qemu\qemu-img.exe check verify.qcow2
     if($LASTEXITCODE){throw 'Image check failed'}

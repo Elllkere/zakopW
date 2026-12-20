@@ -9,6 +9,7 @@ import (
 	ip "golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
 	"net"
 	"net/netip"
+	"slices"
 	"zakopw/internal/policy"
 )
 
@@ -17,8 +18,9 @@ const backupMetric = 9000
 const ProcessLease = 20
 
 type Table struct {
-	luid ip.LUID
-	dual bool
+	luid     ip.LUID
+	dual     bool
+	ipv4Only bool
 }
 
 func (t Table) lease() uint32 {
@@ -37,11 +39,29 @@ func (t Table) metric(p netip.Prefix) uint32 {
 // Keep source-bound fallback routes separate from the compact destination set.
 var backups = policy.Prefixes{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")}
 
+func (t Table) defaults() policy.Prefixes {
+	if t.ipv4Only {
+		return backups[:1]
+	}
+	return backups
+}
+
+// Only Windows can supply a real IPv6 default. Never let the TUN
+// become the machine's only default for an otherwise unrouted family.
+func hasIPv6Default(rows []ip.MibIPforwardRow2, own ip.LUID) bool {
+	for _, r := range rows {
+		if r.InterfaceLUID != own && r.ValidLifetime != 0 && r.DestinationPrefix.Prefix() == backups[1] {
+			return true
+		}
+	}
+	return false
+}
+
 func (t Table) Managed(ps policy.Prefixes) policy.Prefixes {
 	if !t.dual {
 		return ps
 	}
-	return append(ps[:len(ps):len(ps)], backups...)
+	return append(ps[:len(ps):len(ps)], t.defaults()...)
 }
 
 func Open(dual bool) (Table, error) {
@@ -70,7 +90,15 @@ func Open(dual bool) (Table, error) {
 			return Table{}, fmt.Errorf("wrong TUN address prefix")
 		}
 	}
-	return Table{luid: luid, dual: dual}, nil
+	t := Table{luid: luid, dual: dual}
+	if dual {
+		rows, e := ip.GetIPForwardTable2(windows.AF_INET6)
+		if e != nil {
+			return Table{}, e
+		}
+		t.ipv4Only = !hasIPv6Default(rows, luid)
+	}
+	return t, nil
 }
 
 // PrepareOwnedTUN is called only after the client started and authenticated
@@ -138,7 +166,13 @@ func (t Table) Check(want policy.Prefixes, owned map[netip.Prefix]bool) error {
 		return err
 	}
 	if t.dual {
+		if t.ipv4Only && hasIPv6Default(rows, t.luid) {
+			return fmt.Errorf("IPv6 uplink appeared, reactivation required")
+		}
 		for i, af := range []ip.AddressFamily{windows.AF_INET, windows.AF_INET6} {
+			if t.ipv4Only && af == windows.AF_INET6 {
+				continue
+			}
 			tun, err := t.luid.IPInterface(af)
 			if err != nil {
 				return err
@@ -175,10 +209,11 @@ func (t Table) Check(want policy.Prefixes, owned map[netip.Prefix]bool) error {
 func (t Table) checkRows(rows []ip.MibIPforwardRow2, want policy.Prefixes, owned map[netip.Prefix]bool) error {
 	if t.dual {
 		n := len(want)
-		if n < 2 || want[n-2] != backups[0] || want[n-1] != backups[1] {
+		d := t.defaults()
+		if n < len(d) || !slices.Equal(want[n-len(d):], d) {
 			return fmt.Errorf("missing source-bound routes")
 		}
-		want = want[:n-2]
+		want = want[:n-len(d)]
 	}
 	for _, p := range want {
 		if p.Bits() <= 0 {
@@ -188,7 +223,7 @@ func (t Table) checkRows(rows []ip.MibIPforwardRow2, want policy.Prefixes, owned
 	for _, r := range rows {
 		p := r.DestinationPrefix.Prefix()
 		if r.InterfaceLUID == t.luid {
-			if p.Bits() == 0 && !t.dual {
+			if p.Bits() == 0 && (!t.dual || (t.ipv4Only && p.Addr().Is6())) {
 				return fmt.Errorf("unexpected TUN default")
 			}
 			if owned[p] && r.NextHop.Addr() == gateway(p) && r.Metric == t.metric(p) && r.Protocol == ip.RouteProtocolNetMgmt {
@@ -212,7 +247,7 @@ func (t Table) Add(p netip.Prefix) error {
 	r.Init()
 	r.InterfaceLUID = t.luid
 	r.Protocol = ip.RouteProtocolNetMgmt
-	if p.Bits() == 0 && !t.dual {
+	if p.Bits() == 0 && (!t.dual || (t.ipv4Only && p.Addr().Is6())) {
 		return fmt.Errorf("default route forbidden")
 	}
 	r.Metric = t.metric(p)
@@ -254,4 +289,26 @@ func (t Table) Delete(p netip.Prefix) error {
 		return err
 	}
 	return r.Delete()
+}
+
+// Global routes belong to xray. Observe both families without changing
+// adapter metrics or installing the selective source fallback routes.
+func (t Table) CheckGlobal() error {
+	rows, err := ip.GetIPForwardTable2(windows.AF_UNSPEC)
+	if err != nil {
+		return err
+	}
+	var v4, v6 bool
+	for _, row := range rows {
+		p := row.DestinationPrefix.Prefix()
+		if row.InterfaceLUID != t.luid || row.ValidLifetime == 0 || p.Bits() != 0 {
+			continue
+		}
+		v4 = v4 || p.Addr().Is4()
+		v6 = v6 || p.Addr().Is6()
+	}
+	if !v4 || !v6 {
+		return fmt.Errorf("missing global TUN default route")
+	}
+	return nil
 }

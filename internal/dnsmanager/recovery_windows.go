@@ -7,11 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"zakopw/internal/layout"
 
 	"golang.org/x/sys/windows"
 )
 
-const journalPath = `C:\Lab\zakopw-nrpt.json`
+var journalPath = filepath.Join(layout.Root(), "zakopw-nrpt.json")
+
 const ownerPrefix = "ZakopW-Lab-"
 
 type record struct {
@@ -37,13 +39,10 @@ func exclusive() (func(), error) {
 }
 
 func checkGuest() error {
-	host, err := os.Hostname()
-	exe, e := os.Executable()
-	if err != nil || e != nil || !strings.EqualFold(host, "ZAKOPW-LAB") || !strings.EqualFold(exe, "C:\\Lab\\zakopw.exe") {
-		return fmt.Errorf("DNS manager requires the lab guest")
+	if !layout.ControllerAllowed() {
+		return fmt.Errorf("unexpected DNS controller")
 	}
-	_, err = os.Stat("C:\\Lab\\guest.marker")
-	return err
+	return nil
 }
 
 // Write intent before Add and persist the assigned IDs before acknowledging

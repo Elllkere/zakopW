@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"zakopw/internal/layout"
 
 	"zakopw/internal/policy"
 )
@@ -42,7 +43,7 @@ func startDNS(ctx context.Context, p policy.Plan) (*dnsLease, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !strings.EqualFold(filepath.Dir(dir), "C:\\Lab") {
+	if !strings.EqualFold(filepath.Dir(dir), layout.Root()) {
 		return nil, fmt.Errorf("expected guest installation")
 	}
 	arg := "--dns-guard"
@@ -108,30 +109,6 @@ func (d *dnsLease) publish(ctx context.Context, p policy.Plan) error {
 
 // The generated rule set has a unique .invalid name per domain list. Require
 // the live core to answer from the FakeIP pool before exposing the new NRPT.
-func replaceSet(ctx context.Context, p policy.Plan) error {
-	rules, marker := p.DomainSet()
-	b, e := json.Marshal(rules)
-	if e != nil {
-		return e
-	}
-	f, e := os.CreateTemp(".", "domain-*.tmp")
-	if e != nil {
-		return e
-	}
-	defer os.Remove(f.Name())
-	_, e = f.Write(b)
-	closeErr := f.Close()
-	if e != nil {
-		return e
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if e = os.Rename(f.Name(), policy.DomainFile); e != nil {
-		return e
-	}
-	return waitSet(ctx, marker, p.FakeRange4(), "127.0.0.1:53")
-}
 func waitSet(parent context.Context, marker, pool, server string) error {
 	ctx, cancel := context.WithTimeout(parent, 4*time.Second)
 	defer cancel()

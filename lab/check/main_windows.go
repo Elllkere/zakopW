@@ -258,7 +258,7 @@ func run() error {
 		}
 	}
 	batch("before")
-	core, e := start("core.log", `.\bin\sing-box.exe`, "run", "-c", "capture.json")
+	core, e := start("core.log", `.\bin\xray.exe`, "run", "-c", "capture.json")
 	if e != nil {
 		return e
 	}

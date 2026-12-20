@@ -1,0 +1,38 @@
+diff --git a/app/router/condition.go b/app/router/condition.go
+--- a/app/router/condition.go
++++ b/app/router/condition.go
+@@ -317,5 +317,8 @@
+ 			name = xrayPath
+ 		}
+-		name := filepath.ToSlash(name)
++		name := filepath.ToSlash(name)
++		if runtime.GOOS == "windows" {
++			name = strings.ToLower(name)
++		}
+ 		// /usr/bin/
+ 		if strings.HasSuffix(name, "/") {
+@@ -361,9 +364,8 @@
+ 
+ 	// do not use resolved IP because Android process lookup needs original dst ip
+-	resolvableContext, ok := ctx.(*dns.ResolvableContext)
+-	if ok && len(resolvableContext.Context.GetTargetIPs()) > 0 {
+-		dstIP = resolvableContext.Context.GetTargetIPs()[0].String()
+-		dstPort = uint16(resolvableContext.Context.GetTargetPort())
+-	} else if len(ctx.GetTargetIPs()) > 0 {
++	if resolved, ok := ctx.(*dns.ResolvableContext); ok {
++		ctx = resolved.Context
++	}
++	if len(ctx.GetTargetIPs()) > 0 {
+ 		dstIP = ctx.GetTargetIPs()[0].String()
+ 		dstPort = uint16(ctx.GetTargetPort())
+@@ -382,5 +384,9 @@
+ 		}
+ 	}
+-	if slices.Contains(m.ProcessNames, name) {
++	if runtime.GOOS == "windows" {
++		absPath = strings.ToLower(absPath)
++		name = strings.TrimSuffix(filepath.Base(absPath), ".exe")
++	}
++	if slices.Contains(m.ProcessNames, name) {
+ 		return true
+ 	}

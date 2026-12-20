@@ -1,0 +1,5 @@
+Service marks for Discord, OpenAI, Claude and Netflix
+Source: Simple Icons 14.15.0, https://github.com/simple-icons/simple-icons/tree/14.15.0/icons
+Files: discord.svg, openai.svg, claude.svg, netflix.svg
+Simple Icons project license: CC0 1.0, https://github.com/simple-icons/simple-icons/blob/14.15.0/LICENSE.md
+The respective brands retain rights to their logos and trademarks. No endorsement is implied.

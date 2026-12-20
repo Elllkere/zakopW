@@ -23,7 +23,7 @@ func TestLiveControl(t *testing.T) {
 	for _, tc := range []struct{ name, from, to string }{
 		{"original", "", ""},
 		{"default", "::/0 if=4", "::/0 if=10"},
-		{"lost-proxy", "inbound/tun[capture]: inbound connection from", "missing: inbound connection from"},
+		{"lost-proxy", "[capture]: inbound connection from", "missing: inbound connection from"},
 		{"fallback", "HTTP/3.0/200/h3", "HTTP/1.1/200"},
 		{"control", "LIVE control h3", "LIVE active h3"},
 	} {

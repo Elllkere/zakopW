@@ -35,6 +35,25 @@ function Initialize-LiveRules {
     Copy-Item .\probe.exe .\second.exe -Force
     Write-LiveProfile initial
 }
+# This experiment holds the TUN open while the NRPT guard switches
+# namespaces. Only the names in the active set are sent to loopback.
+function Initialize-LiveDNSFixtures {
+    $coreConfig=Get-Content tun.json -Raw |ConvertFrom-Json
+    $fake=$coreConfig.dns.servers[0]
+    if($fake.address -ne 'fakedns'){throw 'Expected FakeDNS'}
+    $profile=Get-Content hybrid-vm.json -Raw |ConvertFrom-Json
+    foreach($variant in 'empty','cdn'){
+        $profile.domains=@()
+        if($variant -eq 'cdn'){$profile.domains=@('.cdn.example.test')}
+        $profile|ConvertTo-Json -Depth 6|Set-Content variant.json -Encoding ascii
+        $json=& .\zakopw.exe render-dns variant.json
+        if($LASTEXITCODE){throw 'DNS fixture rejected'}
+        $candidate=($json -join [Environment]::NewLine)|ConvertFrom-Json
+        $fake.domains+=@($candidate.dns.servers[0].domains)
+    }
+    $coreConfig|ConvertTo-Json -Depth 32|Set-Content tun.json -Encoding ascii
+    $env:ZAKOPW_LAB_PRELOADED_DNS='1'
+}
 function Wait-LiveUpdate($stage,[int]$version){
     Write-LiveProfile $stage
     for($i=0;$i -lt 160;$i++){

@@ -158,7 +158,7 @@ func livePhase(pool string, google bool, tests func()) error {
 	if e = os.WriteFile("online-core.json", out, 0600); e != nil {
 		return e
 	}
-	core, e := start("core.log", `.\bin\sing-box.exe`, "run", "-c", "online-core.json")
+	core, e := start("core.log", `.\bin\xray.exe`, "run", "-c", "online-core.json")
 	if e != nil {
 		return e
 	}

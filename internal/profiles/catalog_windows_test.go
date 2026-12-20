@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -40,7 +41,7 @@ func TestCatalog(t *testing.T) {
 	if e = Import(path, "second", []byte(a)); e != nil {
 		t.Fatal(e)
 	}
-	for _, err := range []error{Import(path, "main", []byte(a)), Import(path, "main", []byte(a+"\ninvalid")), Select(path, "bad"), Remove(path, "main")} {
+	for _, err := range []error{Import(path, "main", []byte(a)), Import(path, "main", []byte(a+"\ninvalid")), Select(path, "bad")} {
 		if err == nil {
 			t.Fatal("accepted invalid change")
 		}
@@ -67,6 +68,31 @@ func TestCatalog(t *testing.T) {
 	}
 	if _, e = Active(path); e == nil {
 		t.Fatal("unexpected fallback")
+	}
+}
+
+func TestRemoveSelectedSource(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "catalog.db")
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(replace(path, "first", "https://example.test", []byte(a+"\n"+b), nil))
+	must(Import(path, "z", []byte(a)))
+	must(Import(path, "second", []byte(b)))
+	before, err := List(path)
+	must(err)
+	for _, test := range []struct{ remove, want string }{
+		{"first", before[2].ID}, {"second", before[3].ID}, {"z", ""},
+	} {
+		must(Remove(path, test.remove))
+		c, err := read(path)
+		must(err)
+		if c.selected != test.want {
+			t.Fatal("wrong selection after", test.remove)
+		}
 	}
 }
 
@@ -101,11 +127,23 @@ func TestRefresh(t *testing.T) {
 	if err = refresh(ctx, path, "subscription", client); err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{b, "not a valid link", "", a + "\n" + "vless://private-value@invalid:443"} {
+	for _, bad := range []string{b, "not a valid link", "", "<html>not a subscription</html>"} {
 		body.Store(bad)
-		if e := refresh(ctx, path, "subscription", client); e == nil || strings.Contains(e.Error(), "private-value") {
+		e := refresh(ctx, path, "subscription", client)
+		if e == nil || strings.Contains(e.Error(), "private-value") {
 			t.Fatal("failed refresh not isolated")
 		}
+		if bad != b && !errors.Is(e, ErrSubscriptionFormat) {
+			t.Fatal("missing invalid subscription classification")
+		}
+	}
+	body.Store(a + "\n" + "vless://private-value@invalid:443")
+	if err = refresh(ctx, path, "subscription", client); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := List(path)
+	if err != nil || len(rows) != 2 || !rows[1].Unsupported || rows[1].Host != "" {
+		t.Fatal("unavailable entry not isolated")
 	}
 	s, err := Active(path)
 	if err != nil || s != first {
@@ -139,9 +177,11 @@ func TestCoreFormats(t *testing.T) {
 			t.Fatal(err)
 		}
 		ep := netip.MustParseAddrPort("203.0.113.2:443")
-		data, _ := json.Marshal(map[string]any{"outbounds": []any{s.Outbound(ep)}})
-		if box := os.Getenv("SING_BOX"); box != "" {
-			cmd := exec.Command(box, "check", "-c", "stdin")
+		data, _ := json.Marshal(map[string]any{"outbounds": []any{s.DesktopOutbound(ep)}})
+		if exe := os.Getenv("ZAKOPW_XRAY_VALIDATE"); exe != "" {
+			cmd := exec.Command(exe, "run", "-test", "-config", "stdin:", "-format", "json")
+			cmd.Dir = filepath.Dir(exe)
+			data = bytes.ReplaceAll(data, []byte(`C:\\Lab\\roots.pem`), []byte("roots.pem"))
 			cmd.Stdin = bytes.NewReader(data)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("%s: %v %s", s.Scheme, err, out)

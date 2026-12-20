@@ -55,9 +55,11 @@ try {
     if($LASTEXITCODE -or !(Test-Path "$efi\EFI\Boot\bootx64.efi")){throw 'Boot file creation failed'}
     $lab="$os\Lab"
     New-Item -ItemType Directory -Force $lab,"$os\Windows\Panther" | Out-Null
-    Expand-Archive -LiteralPath bin\zakopW-lab-x64.zip -DestinationPath $lab
-    Copy-Item 'E:\v2rayN\bin\sing_box\sing-box.exe' "$lab\bin"
-    Copy-Item 'E:\v2rayN\bin\sing_box\LICENSE' "$lab\notices\sing-box.txt"
+    New-Item -ItemType Directory -Force "$lab\bin","$lab\examples" |Out-Null
+    Copy-Item -LiteralPath bin\lab\zakopw.exe,bin\probe.exe,bin\wfp.exe -Destination "$lab\bin"
+    Copy-Item -LiteralPath examples\vm.json -Destination "$lab\examples"
+    Copy-Item -LiteralPath "$PSScriptRoot\guest\Test-Lab.ps1" -Destination $lab
+    & "$PSScriptRoot/stage-lab.ps1" $lab
     Copy-Item "$PSScriptRoot\guest-check.ps1" $lab
     Copy-Item "$PSScriptRoot\unattend.xml" "$os\Windows\Panther\unattend.xml"
     Set-Content "$lab\guest.marker" 'ZakopW-Lab'

@@ -24,11 +24,13 @@ try{
     Record-Voice 'Verified DiscordSetup copy, starting silent install'
     $installer=Start-Process -FilePath C:\Lab\DiscordSetup.exe -ArgumentList '-s' -WindowStyle Hidden -PassThru
     }else{Record-Voice "Installed Discord $($existing.VersionInfo.ProductVersion)"}
+    Copy-Item "$PSScriptRoot\bin\*" C:\Lab\bin -Force
+    Copy-Item "$PSScriptRoot\roots.pem" C:\Lab -Force
     Copy-Item "$PSScriptRoot\*.json","$PSScriptRoot\zakopw.exe" C:\Lab -Force
-    $relay=Start-VoiceProcess '.\bin\sing-box.exe' 'run -c relay.json' 'relay'
-    $core=Start-VoiceProcess '.\bin\sing-box.exe' 'run -c voice.json' 'tun'
+    $relay=Start-VoiceProcess '.\bin\xray.exe' 'run -c relay.json' 'relay'
+    $core=Start-VoiceProcess '.\bin\xray.exe' 'run -c voice.json' 'tun'
     for($i=0;$i -lt 120;$i++){
-        if($core.HasExited -or $relay.HasExited){Report-VoiceLog relay; Report-VoiceLog tun;throw 'sing-box exit'}
+        if($core.HasExited -or $relay.HasExited){Report-VoiceLog relay; Report-VoiceLog tun;throw 'xray exit'}
         if([Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces().Name -contains 'ZakopW-Lab'){break}
         Start-Sleep 2
     }
@@ -101,10 +103,9 @@ try{
         }
         foreach($file in 'tun.err','tun.out','relay.err','relay.out'){
             Get-Content $file -Tail 30 -ErrorAction SilentlyContinue | ForEach-Object {
-                if($_ -match '(inbound/tun|outbound/socks|outbound/direct).*connection (from|to) ([a-z0-9.:-]+)' -and !$seen[$_]){
+                if($_ -match 'accepted (tcp|udp):\S+:(\d+) \[capture (?:->|>>|==>) upstream\]' -and !$seen[$_]){
                     $seen[$_]=$true
-                    $ep=$Matches[3]
-                    if($ep -match 'discord|^[0-9.]+:[0-9]+$'){Record-Voice "$file $($_.Substring($_.IndexOf('] ')+2))"}
+                    Record-Voice "XRAY $($Matches[1]) port=$($Matches[2]) upstream"
                 }
             }
         }

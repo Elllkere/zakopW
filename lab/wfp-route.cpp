@@ -1,4 +1,4 @@
-// Guest-only experiment. ABI from ProtonVPN/win-app 52b9967, Public.h.
+// ABI from ProtonVPN/win-app 52b9967, Public.h.
 // The kernel component is externally supplied. We do not install it here.
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
@@ -59,7 +59,7 @@ void check(const char* step, DWORD rc) {
     if(rc) throw Failure{step,rc};
 }
 
-wchar_t name[]=L"ZakopW guest application steering";
+wchar_t name[]=L"zakopW application steering";
 void add(Session& s, FWPM_FILTER0& f, std::vector<UINT64>& ids) {
     UINT64 id{};
     check("filter",FwpmFilterAdd0(s.engine,&f,nullptr,&id));
@@ -258,15 +258,28 @@ void readPolicy(Names& apps,Names& prefixes){
 }
 
 int wmain(int argc,wchar_t** argv){
-    wchar_t host[64]{};
-    DWORD len=ARRAYSIZE(host);
     bool managed=argc==3 && !wcscmp(argv[1],L"--managed");
     bool dual=managed || (argc>=4 && !wcscmp(argv[1],L"--dual"));
+#ifdef ZAKOPW_PILOT
+    // Accept only managed sessions from SYSTEM with a controller pipe.
+    HANDLE token{};
+    if(!managed || GetFileType(GetStdHandle(STD_INPUT_HANDLE))!=FILE_TYPE_PIPE ||
+       !OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token)) return 2;
+    alignas(TOKEN_USER) BYTE data[sizeof(TOKEN_USER)+SECURITY_MAX_SID_SIZE]{};
+    DWORD len{};
+    bool authorized=GetTokenInformation(token,TokenUser,data,sizeof(data),&len) &&
+        IsWellKnownSid(reinterpret_cast<TOKEN_USER*>(data)->User.Sid,WinLocalSystemSid);
+    CloseHandle(token);
+    if(!authorized) return 2;
+#else
+    wchar_t host[64]{};
+    DWORD len=ARRAYSIZE(host);
     if((argc!=2 && !dual) || !GetComputerNameW(host,&len) || _wcsicmp(host,L"ZAKOPW-LAB") ||
        GetFileAttributesW(L"C:\\Lab\\guest.marker")==INVALID_FILE_ATTRIBUTES){
         std::puts("Requires lab guest and executable paths");
         return 2;
     }
+#endif
     try {
         Session s;
         const auto lease=dual?wcstoul(argv[2],nullptr,10):0;

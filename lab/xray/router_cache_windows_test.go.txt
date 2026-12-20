@@ -1,0 +1,23 @@
+package dnsmanager
+
+import (
+	"net/netip"
+	"testing"
+)
+
+func TestZakopWRouterCache(t *testing.T) {
+	if name := combine("voice.example", "Voice.Example.", "voice.example"); name != "voice.example" {
+		t.Fatal(name)
+	}
+	for _, s := range []string{"1.2.3.4", "localhost", "a..example", "sp.v2.udp-over-tcp.arpa", "bad*.example", "a-.example", ".example"} {
+		if combine("", s, s) != "" {
+			t.Fatal(s)
+		}
+	}
+	if combine("a.example", "b.example", "b.example") != "" || combine("", "a.example", "alias.example") != "" {
+		t.Fatal("ambiguous address")
+	}
+	if CachedName(netip.MustParseAddr("192.0.2.4")) != "" {
+		t.Fatal("local pool")
+	}
+}

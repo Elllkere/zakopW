@@ -13,12 +13,20 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 	"zakopw/internal/desk"
+	"zakopw/internal/layout"
+	"zakopw/internal/profiles"
 )
 
 //go:embed all:ui
 var assets embed.FS
 
 func main() {
+	if layout.XrayDesktop && !layout.Pilot && layout.DesktopCore() == "" {
+		return
+	}
+	if setupCommand(os.Args[1:]) {
+		return
+	}
 	root, e := desk.Root()
 	if e != nil {
 		panic(e)
@@ -26,7 +34,9 @@ func main() {
 	if e = os.MkdirAll(root, 0700); e != nil {
 		panic(e)
 	}
-	if e = wails.Run(windowOptions(root)); e != nil {
+	opts := windowOptions(root)
+	resident(opts, len(os.Args) == 2 && os.Args[1] == "--tray")
+	if e = wails.Run(opts); e != nil {
 		panic(e)
 	}
 }
@@ -36,7 +46,7 @@ func windowOptions(root string) *options.App {
 	if e != nil {
 		panic(e)
 	}
-	app := &App{root: root}
+	app := &App{root: root, formats: profiles.Formats{}}
 	return &options.App{
 		Title: "zakopW", Width: 1120, Height: 744, MinWidth: 940, MinHeight: 650, Frameless: true,
 		BackgroundColour:   options.NewRGB(244, 247, 252),
@@ -48,6 +58,10 @@ func windowOptions(root string) *options.App {
 	}
 }
 
-func (a *App) Browse() (string, error) {
-	return runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{Title: "Выберите приложение", Filters: []runtime.FileFilter{{DisplayName: "Программы Windows", Pattern: "*.exe"}}})
+func (a *App) Browse(language string) (string, error) {
+	title, programs := "Выберите приложение", "Программы Windows"
+	if language == "en" {
+		title, programs = "Choose an application", "Windows applications"
+	}
+	return runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{Title: title, Filters: []runtime.FileFilter{{DisplayName: programs, Pattern: "*.exe"}}})
 }

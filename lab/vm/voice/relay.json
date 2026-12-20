@@ -1,7 +1,6 @@
 {
- "log":{"level":"info"},
- "inbounds":[{"type":"socks","tag":"vm-only","listen":"10.0.2.15","listen_port":1080}],
- "outbounds":[{"type":"direct","tag":"egress","bind_interface":"Ethernet"}],
- "dns":{"servers":[{"type":"udp","tag":"router","server":"10.0.2.3"}],"strategy":"ipv4_only"},
- "route":{"default_domain_resolver":{"server":"router","strategy":"ipv4_only"},"final":"egress"}
+  "log": {"loglevel":"info"},
+  "inbounds":[{"protocol":"socks","tag":"vm-only","listen":"10.0.2.15","port":1080,"settings":{"udp":true,"ip":"10.0.2.15"}}],
+  "outbounds":[{"protocol":"freedom","tag":"egress","settings":{"domainStrategy":"UseIPv4"},"streamSettings":{"sockopt":{"interface":"Ethernet"}}}],
+  "dns":{"servers":["10.0.2.3"],"queryStrategy":"UseIPv4"}
 }

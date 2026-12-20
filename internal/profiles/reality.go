@@ -8,21 +8,32 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
 var (
-	ErrSubscriptionTLS     = errors.New("subscription certificate verification failed")
-	ErrSubscriptionTimeout = errors.New("subscription request timed out")
-	ErrRealityNotFound     = errors.New("no matching Reality entry")
-	ErrNoRealityLinks      = errors.New("subscription contains no VLESS links")
-	ErrUnsupportedReality  = errors.New("no supported Reality links")
-	ErrRealityOptions      = errors.New("different options on the same Reality server")
+	ErrSubscriptionRateLimit = errors.New("subscription HTTP status 429")
+	ErrSubscriptionFormat    = errors.New("invalid or unsupported subscription contents")
+	ErrSubscriptionTLS       = errors.New("subscription certificate verification failed")
+	ErrSubscriptionTimeout   = errors.New("subscription request timed out")
+	ErrRealityNotFound       = errors.New("no matching Reality entry")
+	ErrNoRealityLinks        = errors.New("subscription contains no VLESS links")
+	ErrUnsupportedReality    = errors.New("no supported Reality links")
+	ErrRealityOptions        = errors.New("different options on the same Reality server")
 )
 
 func fetch(ctx context.Context, client *http.Client, address string) ([]byte, error) {
+	return download(ctx, client, address, nil, nil)
+}
+
+func ValidSubscriptionURL(address string) bool {
 	u, e := url.Parse(address)
-	if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || len(address) > 8192 {
+	return !(e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || len(address) > 8192 || strings.ContainsAny(address, " \t\r\n"))
+}
+
+func download(ctx context.Context, client *http.Client, address string, interval *int, usage *Usage) ([]byte, error) {
+	if !ValidSubscriptionURL(address) {
 		return nil, errors.New("invalid HTTPS subscription URL")
 	}
 	req, e := http.NewRequestWithContext(ctx, "GET", address, nil)
@@ -43,6 +54,9 @@ func fetch(ctx context.Context, client *http.Client, address string) ([]byte, er
 		return nil, errors.New("subscription request failed")
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusTooManyRequests {
+		return nil, ErrSubscriptionRateLimit
+	}
 	if res.StatusCode != 200 {
 		return nil, fmt.Errorf("subscription HTTP status %d", res.StatusCode)
 	}
@@ -50,12 +64,23 @@ func fetch(ctx context.Context, client *http.Client, address string) ([]byte, er
 	if e != nil || len(raw) > maxBytes {
 		return nil, errors.New("unreadable or oversized subscription")
 	}
+	if interval != nil {
+		*interval = 0
+		if values := res.Header.Values("Profile-Update-Interval"); len(values) == 1 {
+			if h, err := strconv.ParseUint(strings.TrimSpace(values[0]), 10, 31); err == nil {
+				*interval = int(h)
+			}
+		}
+	}
+	if usage != nil {
+		*usage = parseUsage(res.Header.Values("Subscription-Userinfo"))
+	}
 	return raw, nil
 }
 
 // RealityLink extracts a single supported connection from a possibly mixed
 // subscription. It never silently substitutes a different server for a
-// requested one. Ordinary whole-subscription updates remain all-or-nothing.
+// requested one. The desktop catalog handles unavailable rows separately.
 func RealityLink(ctx context.Context, client *http.Client, address, wanted string) (string, error) {
 	body, err := fetch(ctx, client, address)
 	if err != nil {

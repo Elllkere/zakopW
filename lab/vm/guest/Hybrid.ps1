@@ -89,6 +89,8 @@ try{
             New-NetIPAddress -InterfaceIndex $nic.ifIndex -PolicyStore ActiveStore @item | Out-Null
         }
     }
+    Copy-Item "$PSScriptRoot\bin\*" C:\Lab\bin -Force
+    Copy-Item "$PSScriptRoot\roots.pem" C:\Lab -Force
     Copy-Item "$PSScriptRoot\*.exe","$PSScriptRoot\hybrid-vm.json" . -Force
     Copy-Item .\probe.exe .\selected.exe -Force
     Copy-Item .\probe.exe .\direct.exe -Force
@@ -130,16 +132,14 @@ try{
             . "$PSScriptRoot\UpdateRules.ps1"
             Initialize-LiveRules
         }
-        & .\zakopw.exe domain-set hybrid-vm.json | Set-Content zakopw-domains.json -Encoding ascii
-        if($LASTEXITCODE){throw 'domain-set failed'}
         $render='render-dns'
-        $env:ZAKOPW_CORE_SECRET=[guid]::NewGuid().ToString('N')
     }
     & .\zakopw.exe $render hybrid-vm.json | Set-Content tun.json -Encoding ascii
     if($LASTEXITCODE){throw 'render failed'}
-    $core=Start-Process C:\Lab\bin\sing-box.exe -WorkingDirectory C:\Lab -ArgumentList 'run -c tun.json' -RedirectStandardError tun.err -RedirectStandardOutput tun.out -WindowStyle Hidden -PassThru
+    if($systemDNS -and (Test-Path "$PSScriptRoot\UpdateRules.ps1")){Initialize-LiveDNSFixtures}
+    $core=Start-Process C:\Lab\bin\xray.exe -WorkingDirectory C:\Lab -ArgumentList 'run -c tun.json' -RedirectStandardError tun.err -RedirectStandardOutput tun.out -WindowStyle Hidden -PassThru
     for($i=0;$i -lt 40;$i++){
-        if($core.HasExited){throw 'sing-box exited'}
+        if($core.HasExited){throw 'xray exited'}
         $ip=Get-NetIPAddress -IPAddress 172.31.254.1 -ErrorAction SilentlyContinue
         if($ip -and $ip.InterfaceAlias -eq 'ZakopW-Lab'){break}
         Start-Sleep 1
@@ -151,7 +151,7 @@ try{
             Set-NetIPInterface -InterfaceIndex $ix -AddressFamily $af -Forwarding Disabled -WeakHostSend Disabled -WeakHostReceive Disabled -PolicyStore ActiveStore
         }
     }
-    $fw=New-NetFirewallRule -DisplayName 'ZakopW hybrid guest' -Program 'C:\Lab\bin\sing-box.exe' -Direction Inbound -Action Allow -InterfaceAlias 'ZakopW-Lab' -PolicyStore ActiveStore
+    $fw=New-NetFirewallRule -DisplayName 'ZakopW hybrid guest' -Program 'C:\Lab\bin\xray.exe' -Direction Inbound -Action Allow -InterfaceAlias 'ZakopW-Lab' -PolicyStore ActiveStore
     if($systemDNS){
         if(Test-Path "$PSScriptRoot\HeldEdits.ps1"){
             . "$PSScriptRoot\HeldEdits.ps1"
@@ -233,7 +233,7 @@ try{
     if($ctl -and !$ctl.HasExited){$ctl.Kill();$ctl.WaitForExit();Start-Sleep 1}
     if($fw){Remove-NetFirewallRule -InputObject $fw -ErrorAction Continue}
     if($core -and !$core.HasExited){$core.Kill();$core.WaitForExit()}
-    foreach($file in 'first.err','second.err','third.err','missing.err','conflict.err','tun.err'){
+    foreach($file in 'first.err','second.err','third.err','missing.err','conflict.err','tun.err','tun.out'){
         Get-Content $file -ErrorAction SilentlyContinue | ForEach-Object {Record-Hybrid "core.log $file $_"}
     }
     if($loaded){& sc.exe stop ProtonVPNCallout | Out-Null;Record-Hybrid "driver stop=$LASTEXITCODE"}

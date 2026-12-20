@@ -74,3 +74,29 @@ func TestHybridBackups(t *testing.T) {
 		}
 	}
 }
+
+func TestIPv4OnlyNeverInstallsIPv6Default(t *testing.T) {
+	table := Table{luid: 42, dual: true, ipv4Only: true}
+	ps := table.Managed(policy.Prefixes{netip.MustParsePrefix("203.0.113.0/24")})
+	if len(ps) != 2 || ps[1] != backups[0] || table.checkRows(nil, ps, nil) != nil {
+		t.Fatal(ps)
+	}
+	if table.checkRows(nil, append(ps, backups[1]), nil) == nil {
+		t.Fatal("IPv6 backup allowed")
+	}
+	r := ip.MibIPforwardRow2{InterfaceLUID: 42, ValidLifetime: 30}
+	if err := r.DestinationPrefix.SetPrefix(backups[1]); err != nil {
+		t.Fatal(err)
+	}
+	if hasIPv6Default([]ip.MibIPforwardRow2{r}, 42) {
+		t.Fatal("own default")
+	}
+	r.InterfaceLUID = 16
+	if !hasIPv6Default([]ip.MibIPforwardRow2{r}, 42) {
+		t.Fatal("external default missed")
+	}
+	r.ValidLifetime = 0
+	if hasIPv6Default([]ip.MibIPforwardRow2{r}, 42) {
+		t.Fatal("expired default")
+	}
+}

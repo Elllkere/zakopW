@@ -3,6 +3,7 @@ package policy
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -12,15 +13,15 @@ func TestKeywordScope(t *testing.T) {
 		names []string
 		field string
 	}{
-		{"goog", []string{"."}, "domain_keyword"},
-		{"Google.COM", []string{"."}, "domain_keyword"},
-		{"keyword:cloud", []string{"."}, "domain_keyword"},
-		{"starts:auth.", []string{"."}, "domain_regex"},
-		{"ends:.site", []string{"."}, "domain_regex"},
-		{"equal:google.com", []string{"google.com"}, "domain"},
-		{"full:google.com", []string{"google.com"}, "domain"},
-		{"domain:google.com", []string{".google.com", "google.com"}, "domain_suffix"},
-		{"*.google.com", []string{".google.com"}, "domain_suffix"},
+		{"goog", []string{"."}, "keyword:"},
+		{"Google.COM", []string{"."}, "keyword:"},
+		{"keyword:cloud", []string{"."}, "keyword:"},
+		{"starts:auth.", []string{"."}, "regexp:"},
+		{"ends:.site", []string{"."}, "regexp:"},
+		{"equal:google.com", []string{"google.com"}, "full:"},
+		{"full:google.com", []string{"google.com"}, "full:"},
+		{"domain:google.com", []string{".google.com", "google.com"}, "domain:"},
+		{"*.google.com", []string{".google.com"}, "regexp:"},
 	} {
 		c := orderedConfig(Rule{Action: "proxy", Domains: []string{tc.raw}})
 		p, e := Compile(c)
@@ -28,10 +29,10 @@ func TestKeywordScope(t *testing.T) {
 			t.Errorf("%s %v %v", tc.raw, p.DNSNamespaces(), e)
 			continue
 		}
-		set, _ := p.DomainSet()
-		route := p.Core()["route"].(Object)["rules"].([]Object)[1]
-		if set["rules"].([]Object)[0][tc.field] == nil || route[tc.field] == nil {
-			t.Errorf("%s: %v %v", tc.raw, set, route)
+		set := p.XrayDomains()
+		rows, _, _ := p.XrayRules()
+		if len(set) != 1 || !strings.HasPrefix(set[0], tc.field) || !slices.Equal(rows[0]["domain"].([]string), set) {
+			t.Errorf("%s: %v %v", tc.raw, set, rows)
 		}
 	}
 	for _, raw := range []string{"equal:goog", "unknown:abc", "keyword:", "starts:.*", "https://google.com", "google.com/path"} {

@@ -18,12 +18,24 @@ import (
 
 	"github.com/Microsoft/go-winio"
 	"golang.org/x/sys/windows"
+	"zakopw/internal/driver"
+	"zakopw/internal/layout"
 )
 
 func Root() (string, error) {
+	if layout.Portable {
+		exe, e := os.Executable()
+		if e != nil {
+			return "", e
+		}
+		return filepath.Join(filepath.Dir(exe), "data"), nil
+	}
 	dir, e := os.UserCacheDir()
 	if e != nil {
 		return "", e
+	}
+	if layout.XrayDesktop && !layout.Pilot {
+		return filepath.Join(dir, "zakopW-Xray-Lab"), nil
 	}
 	return filepath.Join(dir, "zakopW"), nil
 }
@@ -37,6 +49,24 @@ func endpoint() (string, string, error) {
 	}
 	sid := u.User.Sid.String()
 	return "\\\\.\\pipe\\zakopW-lab-" + sid, "D:P(A;;GA;;;" + sid + ")", nil
+}
+
+// Preserve the two-byte reply. 0 and 1 retain the original generic
+// failure/success meanings. Never forward diagnostic text to the UI.
+var driverReplies = map[byte]error{2: driver.Missing, 3: driver.Inactive, 4: driver.Mismatch, 5: driver.Unverified}
+
+func replyCode(fields []string) byte {
+	if fields[0] == "OK" {
+		return 1
+	}
+	if len(fields) == 5 && fields[0] == "ERROR" {
+		for code, err := range driverReplies {
+			if fields[4] == err.Error() {
+				return code
+			}
+		}
+	}
+	return 0
 }
 
 var verbs = []string{"status", "connect", "disconnect", "reload", "traffic"}
@@ -58,9 +88,46 @@ func Send(action string) (string, error) {
 	return send(action, nil)
 }
 func send(action string, rate *Rate) (string, error) {
-	host, e := os.Hostname()
-	if e != nil || !strings.EqualFold(host, "ZAKOPW-LAB") {
-		return Offline, errors.New("guest only")
+	return dispatch(action, rate, nil)
+}
+func Apply(action string, load func() (*Activation, error)) (string, error) {
+	return dispatch(action, nil, load)
+}
+func Guest() bool {
+	host, err := os.Hostname()
+	return err == nil && strings.EqualFold(host, "ZAKOPW-LAB")
+}
+func CanControl() bool {
+	if layout.Pilot {
+		return layout.PilotDesktop()
+	}
+	return Guest()
+}
+func dispatch(action string, rate *Rate, load func() (*Activation, error)) (string, error) {
+	if !CanControl() {
+		return Offline, errors.New("not an installed client")
+	}
+	pid, e := servicePID()
+	if e == nil {
+		var payload []byte
+		if action == "connect" || action == "reload" {
+			if load == nil {
+				return "disconnected", errors.New("missing settings")
+			}
+			a, err := load()
+			if err != nil {
+				return "disconnected", err
+			}
+			payload, err = encodeActivation(a)
+			if err != nil {
+				return "disconnected", err
+			}
+			defer clear(payload)
+		}
+		return transaction(servicePipe, action, rate, pid, payload)
+	}
+	if layout.Pilot || layout.XrayDesktop || !errors.Is(e, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+		return Offline, e
 	}
 	name, _, e := endpoint()
 	if e != nil {
@@ -72,13 +139,22 @@ func exchange(name, action string) (string, error) {
 	return request(name, action, nil)
 }
 func request(name, action string, rate *Rate) (string, error) {
+	return transaction(name, action, rate, 0, nil)
+}
+func transaction(name, action string, rate *Rate, pid uint32, payload []byte) (string, error) {
 	for i, v := range verbs {
 		if action != v {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
-		c, e := winio.DialPipeContext(ctx, name)
+		var c net.Conn
+		var e error
+		if pid != 0 {
+			c, e = dialService(ctx, pid)
+		} else {
+			c, e = winio.DialPipeContext(ctx, name)
+		}
 		if e != nil {
 			return Offline, e
 		}
@@ -91,6 +167,11 @@ func request(name, action string, rate *Rate) (string, error) {
 		if _, e = c.Write([]byte{byte(i)}); e != nil {
 			return Offline, e
 		}
+		if len(payload) > 0 {
+			if e = sendActivation(c, payload); e != nil {
+				return Offline, e
+			}
+		}
 		var b [2]byte
 		if _, e = io.ReadFull(c, b[:]); e != nil {
 			return Offline, e
@@ -98,6 +179,9 @@ func request(name, action string, rate *Rate) (string, error) {
 		state := "disconnected"
 		if b[0] == 1 {
 			state = "connected"
+		}
+		if err := driverReplies[b[1]]; err != nil {
+			return state, err
 		}
 		if b[1] != 1 {
 			return state, errors.New("command rejected")
@@ -113,7 +197,7 @@ func request(name, action string, rate *Rate) (string, error) {
 }
 
 // Serve is reached only after the existing guest and singleton checks.
-// Closing the window never sends quit or tears down a session.
+// Session lifetime is controlled through explicit commands.
 func Serve(ctx context.Context, run func(io.Reader, io.Writer) error) error {
 	name, acl, e := endpoint()
 	if e != nil {
@@ -126,6 +210,9 @@ func Serve(ctx context.Context, run func(io.Reader, io.Writer) error) error {
 	return serve(ctx, l, run)
 }
 func serve(ctx context.Context, l net.Listener, run func(io.Reader, io.Writer) error) error {
+	return serveRequests(ctx, l, run, nil)
+}
+func serveRequests(ctx context.Context, l net.Listener, run func(io.Reader, io.Writer) error, service *Service) error {
 	defer l.Close()
 	in, cmd := io.Pipe()
 	out, reply := io.Pipe()
@@ -166,12 +253,25 @@ func serve(ctx context.Context, l net.Listener, run func(io.Reader, io.Writer) e
 				continue
 			}
 			action := verbs[b[0]]
+			if service != nil && (action == "connect" || action == "reload") {
+				c.SetDeadline(time.Now().Add(5 * time.Second))
+				a, err := receiveActivation(c)
+				if err != nil {
+					c.Write([]byte{0, 0})
+					c.Close()
+					continue
+				}
+				service.pending.Store(a)
+			}
 			c.SetDeadline(time.Now().Add(45 * time.Second))
 			if _, e = fmt.Fprintln(cmd, action); e != nil {
 				c.Close()
 				return
 			}
 			f, ok := <-answers
+			if service != nil {
+				service.pending.Store(nil)
+			}
 			if !ok || f[1] != action {
 				c.Close()
 				return
@@ -180,9 +280,7 @@ func serve(ctx context.Context, l net.Listener, run func(io.Reader, io.Writer) e
 			if f[2] == "connected" {
 				result[0] = 1
 			}
-			if f[0] == "OK" {
-				result[1] = 1
-			}
+			result[1] = replyCode(f)
 			if action == "traffic" && result[0] == 1 && result[1] == 1 {
 				if len(f) != 6 {
 					result[1] = 0

@@ -12,7 +12,7 @@ const browser = await chromium.launch({
   args: ['--allow-file-access-from-files'],
 })
 try {
-  const page = await browser.newPage({ viewport: { width: 1120, height: 744 } })
+  const page = await browser.newPage({ locale: 'ru-RU', viewport: { width: 1120, height: 744 } })
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
   page.on('console', (m) => {
@@ -26,15 +26,33 @@ try {
       {
         ID: '1',
         Source: 'Demo',
-        Label: 'Нидерланды · Амстердам',
+        Label: 'Нидерланды · Амстердам · Premium 01',
         Host: 'demo.example.org',
         Port: 443,
         Scheme: 'vless',
         Subscription: true,
+        Schedule: {
+          Follow: false,
+          Hours: 0,
+          ServerHours: 12,
+          Updated: 1800000000,
+          RetryAfter: 0,
+          Usage: {
+            HasUsed: true,
+            HasTotal: true,
+            HasExpiry: true,
+            Used: 2 ** 30,
+            Total: 4 * 2 ** 30,
+            Expires: 2051222400,
+          },
+        },
         Selected: true,
       },
     ]
     const data = {
+      Groups: [],
+      Mode: 'selective',
+      DNS: { protocol: '', provider: '', route: '', fallback: false },
       State: 'disconnected',
       Entries: entries,
       Rules: [
@@ -61,22 +79,220 @@ try {
         },
       ],
     }
+    if (location.hash === '#countries') {
+      entries[0].Transport = 'xhttp'
+      entries[0].FinalMask = true
+      for (const [ID, Label, Scheme] of [
+        ['2', '🇩🇪 Frankfurt', 'hysteria2'],
+        ['3', 'JP-01', 'vless'],
+        ['4', '203.0.113.4:443', 'socks5'],
+        ['5', 'Helsinki', 'trojan'],
+        ['6', 'Unknown', 'vless'],
+      ]) {
+        entries.push({
+          ...entries[0],
+          ID,
+          Label,
+          Scheme,
+          Transport: ID === '3' ? 'grpc' : undefined,
+          FinalMask: false,
+          Selected: false,
+          Host: ID === '4' ? '203.0.113.4' : 'server-' + ID + '.example.org',
+        })
+      }
+    }
+    if (location.hash === '#groups') {
+      data.Groups = [
+        { ID: 'g', Name: 'Demo', Last: '1' },
+        { ID: 'other', Name: 'Резерв', Last: '' },
+      ]
+      entries[0].Group = 'g'
+      entries.push({
+        ...entries[0],
+        ID: '7',
+        Label: 'Недоступная запись',
+        Scheme: 'vmess',
+        Host: '',
+        Port: 0,
+        Selected: false,
+        Unsupported: true,
+        Issue: 'protocol',
+      })
+      entries.push({
+        ...entries[0],
+        ID: '8',
+        Label: 'Premium 02',
+        Group: 'other',
+        Selected: false,
+        Issue: 'noFragment',
+      })
+      entries.push({
+        ...entries[0],
+        ID: '',
+        Group: '',
+        Source: 'EmptySource',
+        SourceOnly: true,
+        Selected: false,
+      })
+    }
+    if (location.hash === '#limits') {
+      for (const [id, usage] of [
+        ['over', { HasUsed: true, HasTotal: true, HasExpiry: true, Used: 12, Total: 8, Expires: 100 }],
+        ['free', { HasUsed: true, HasTotal: true, HasExpiry: true, Used: 0, Total: 0, Expires: 0 }],
+        ['unknown', {}],
+      ])
+        entries.push({
+          ...entries[0],
+          ID: id,
+          Source: id,
+          Selected: false,
+          Schedule: { Usage: usage, Updated: 1800000000 },
+        })
+    }
     if (location.hash === '#empty') {
       data.Entries = []
       data.Rules = []
       data.State = 'offline'
     }
+    if (location.hash === '#waiting') data.State = 'waiting'
+    let service = location.hash === '#upgrade' ? 'upgrade' : location.hash === '#portable' ? 'missing' : ''
+    if (service) data.State = 'offline'
+    data.Edition = service ? 'Portable' : 'Lab'
+    const prefs = { AutoStart: false, CloseToTray: true }
+    window.runtime = {
+      EventsOn: (event, fn) => {
+        if (event === 'tray-change') {
+          window.simulateTray = (mode) => {
+            data.Mode = mode
+            data.Revision = (data.Revision || 0) + 1
+            fn('')
+          }
+        }
+        return () => {}
+      },
+    }
     window.go = {
       main: {
         App: {
+          NetworkService: async () => service,
+          SetupNetwork: async (action) => {
+            if (window.cancelSetup) {
+              window.cancelSetup = false
+              throw new Error('Запрос прав администратора отменён.')
+            }
+            if (action === 'install' && ['missing', 'upgrade'].includes(service)) {
+              service = 'installed'
+              data.State = 'disconnected'
+            } else if (action === 'remove' && service === 'installed' && data.State === 'disconnected') {
+              service = 'missing'
+              data.State = 'offline'
+            } else throw Error('unexpected service action')
+          },
+          ExportSettings: async (lang, dark, includeCustom) => {
+            window.exportCall = { lang, dark, includeCustom }
+            return true
+          },
+          OpenSettings: async () => window.filePreview ?? null,
+          ApplySettings: async (file, usePrefs) => {
+            window.applyCall = { file: JSON.parse(JSON.stringify(file)), usePrefs }
+            data.Mode = file.mode
+            if (usePrefs) Object.assign(prefs, file.preferences)
+          },
+          QuitApp: async () => (window.quitClick = true),
+          Preferences: async () => structuredClone(prefs),
+          SetPreference: async (name, enabled) => {
+            prefs[name] = enabled
+          },
+          SetLanguage: async () => {},
+          ValidateDNS: async () => {},
+          SetDNS: async (settings) => {
+            data.DNS = JSON.parse(JSON.stringify(settings))
+            if (data.State === 'connected') generation++
+          },
+          SetMode: async (mode) => {
+            data.Mode = mode
+            if (data.State === 'connected') generation++
+          },
+          Paste: async () => window.mockPaste,
+          EditConnection: async (edit) => {
+            window.edited = edit
+          },
           Load: async () => structuredClone(data),
+          ActiveCountry: async (id) => {
+            window.countryLookups ??= []
+            window.countryLookups.push(id)
+            return 'NL'
+          },
+          ChooseSiteIcon: async () => window.mockSVG ?? '',
+          CheckWebsite: async (url) => {
+            window.customRequest = url
+            return { State: 'ok', Path: 'outside', Status: 200, Millis: 20, Country: '' }
+          },
+          CheckSite: async (id) => {
+            window.requests ??= []
+            window.requests.push(id)
+            const restricted = id === 'claude'
+            return {
+              State: restricted ? 'restricted' : 'ok',
+              Status: restricted ? 403 : 200,
+              Millis: 80 + id.length * 12,
+              Country:
+                {
+                  youtube: 'NL',
+                  discord: 'NL',
+                  chatgpt: 'DE',
+                  netflix: 'FR',
+                  spotify: 'GB',
+                  cloudflare: 'NL',
+                }[id] || '',
+              Path: ['youtube', 'discord', 'cloudflare'].includes(id) ? 'tun' : 'outside',
+            }
+          },
+          CheckConnections: async (ids, mode) => {
+            window.checked ??= []
+            window.checked.push(...ids)
+            if (window.slow) await new Promise((r) => (window.finish = r))
+            return ids.map((ID) => ({
+              ID,
+              Country:
+                mode === 'https' ? { 1: 'NL', 2: 'US', 3: 'JP', 4: '', 5: 'FI', 6: 'FR' }[ID] || '' : '',
+              Millis: mode === 'tcp' ? 18 : [0, 42, 38, 95, -1, 64, 57][ID],
+            }))
+          },
+          CancelChecks: async () => window.finish?.(),
+          Revision: async () => data.Revision,
+          Subscription: async (name, address, original, follow, hours) => {
+            if (original !== entries[0].Source || address !== '') throw Error()
+            entries[0].Source = name
+            Object.assign(entries[0].Schedule, { Follow: follow, Hours: hours })
+          },
+          WaitPhase: async () => window.testPhase ?? 'service',
           Status: async () => data.State,
           Validate: async () => {},
           Save: async (r) => {
             data.Rules = JSON.parse(JSON.stringify(r))
           },
-          Catalog: async (action, name) => {
-            if (action === 'select') entries[0].Selected = name === '1'
+          Catalog: async (action, name, value) => {
+            if (action === 'refresh') {
+              if (name !== entries[0].Source) throw Error()
+              window.refreshed = { name, state: data.State }
+              entries[0].Schedule.Updated += 3600
+            }
+            if (action === 'select') {
+              for (const e of entries) e.Selected = e.ID === name
+              if (data.State === 'connected') generation++
+            }
+            if (action === 'group') data.Groups = [{ ID: 'g', Name: value, Last: '1' }]
+            if (action === 'move') Object.assign(entries[0], { Moved: true, Group: value })
+            if (action === 'purgeGroup') {
+              window.removedGroup = name
+              data.Entries = entries.filter((s) => s.Group !== name)
+              data.Groups = data.Groups.filter((s) => s.ID !== name)
+            }
+            if (action === 'ungroup') {
+              data.Groups = []
+              entries[0].Group = ''
+            }
           },
           Control: async (action) => {
             if (action !== 'disconnect') generation++
@@ -122,6 +338,21 @@ try {
   page.setDefaultTimeout(4000)
   const button = (name) => page.getByRole('button', { name, exact: true })
   const click = async (name) => button(name).click()
+  async function checkDNSAlignment() {
+    await page.locator('[data-dns]').waitFor()
+    const offsets = await page.locator('[data-dns]').evaluate((row) => {
+      const left = (el) => el.getBoundingClientRect().left
+      const title = left(row.querySelector('div b'))
+      return [
+        title - left(row.querySelector('small')),
+        title - left(row.nextElementSibling.querySelector('b')),
+      ]
+    })
+    assert.ok(
+      offsets.every((d) => Math.abs(d) < 1),
+      JSON.stringify(offsets),
+    )
+  }
   const shot = async (name) => {
     await page.evaluate(() => document.fonts.ready)
     assert.ok(
@@ -131,15 +362,70 @@ try {
           document.documentElement.scrollHeight <= innerHeight,
       ),
     )
-    await page.screenshot({ path: '../docs/desktop-' + name + '.png', animations: 'disabled' })
+    await page.screenshot({
+      path: (process.env.ZAKOPW_SHOTS || '../docs') + '/desktop-' + name + '.png',
+      animations: 'disabled',
+    })
   }
-  await page.getByText('Нидерланды · Амстердам', { exact: true }).waitFor()
+  await page.getByText('Нидерланды', { exact: true }).waitFor()
+  await page.waitForFunction(() => document.querySelector('.selectors img')?.naturalWidth > 0)
+  assert.match(await page.locator('.selectors').innerText(), /Premium 01 · VLESS/)
+  assert.doesNotMatch(await page.locator('.selectors').innerText(), /Амстердам/)
+  assert.equal(
+    await page.locator('.power').evaluate((el) => getComputedStyle(el).backgroundColor),
+    'rgba(0, 0, 0, 0)',
+  )
+  await shot('idle')
   assert.equal(await page.evaluate(() => window.trafficCalls), 0)
+  await click('Подписки')
+  await page.getByText(/Осталось 3 ГиБ \/ 4 ГиБ · До/).waitFor()
+  assert.equal(await page.locator('.usage progress').evaluate((el) => el.position), 0.25)
+  await shot('usage')
+  await page.evaluate(
+    () => (window.mockPaste = { Text: 'https://demo.example.org/feed', Subscription: true }),
+  )
+  await page.locator('[data-paste]').click()
+  assert.equal(await page.locator('dialog input').first().inputValue(), 'Subscription-1')
+  assert.equal(await page.locator('dialog textarea').inputValue(), 'https://demo.example.org/feed')
+  await page.keyboard.press('Escape')
+  await click('Добавить подписку')
+  await page.locator('[data-follow]').check()
+  await page.getByText('Если сервер не укажет интервал, обновляйте вручную.').waitFor()
+  await page.locator('[data-group-auto]').check()
+  assert.ok(await page.locator('dialog .group-choice .trigger').isDisabled())
+  await shot('subscription')
+  await page.keyboard.press('Escape')
+  await click('Изменить подписку')
+  await page.locator('[data-source-name]').fill('Моя подписка')
+  await page.locator('[data-follow]').check()
+  await page.getByText('12 ч', { exact: true }).waitFor()
+  assert.equal(await page.locator('[data-follow]').evaluate((el) => getComputedStyle(el).borderRadius), '6px')
+  await click('Сохранить')
+  await page.getByText(/Интервал от сервера · 12 ч/).waitFor()
+  await page.getByText('Моя подписка', { exact: true }).waitFor()
+  await page.getByRole('status').click()
+  const updated = page.locator('[data-updated]')
+  const before = await updated.innerText()
+  assert.match(before, /Последнее обновление.*\d\d:\d\d/)
+  await click('Обновить')
+  await page.getByText('Подписка обновлена', { exact: true }).waitFor()
+  assert.notEqual(await updated.innerText(), before)
+  await page.getByRole('status').click()
+  await click('Изменить подписку')
+  await page.locator('[data-follow]').uncheck()
+  await page.getByRole('spinbutton').fill('6')
+  await click('Сохранить')
+  await page.getByText(/Интервал · 6 ч/).waitFor()
+  await page.getByRole('status').click()
+  await click('Обзор')
   await click('Подключиться')
   await page.getByRole('status').click()
   await page.waitForTimeout(650)
   assert.ok(
-    await page.locator('.hero').evaluate((el) => getComputedStyle(el).backgroundImage.includes('sky-')),
+    await page
+      .locator('.hero.active .beam')
+      .first()
+      .evaluate((el) => getComputedStyle(el).animationName === 'flow'),
   )
   await shot('overview')
   await button('Reload').hover()
@@ -154,6 +440,133 @@ try {
   await click('Тёмная тема')
   await page.setViewportSize({ width: 940, height: 650 })
   await shot('dark')
+  assert.deepEqual(await page.evaluate(() => window.countryLookups), ['1'])
+  await click('Тесты')
+  await page.locator('[data-site=youtube] [data-run]').click()
+  await page.locator('[data-site=youtube] [data-result=ok]').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.requests), ['youtube'])
+  await click('Проверить все')
+  await page.locator('[data-site=claude] [data-result=restricted]').waitFor()
+  assert.equal(await page.locator('[data-site] [data-result=ok]').count(), 8)
+  assert.deepEqual(
+    await page
+      .locator('.site-symbol i')
+      .evaluateAll((nodes) => nodes.map((el) => getComputedStyle(el).maskImage !== 'none')),
+    [true, true, true, true],
+  )
+  await shot('sites')
+  await page.setViewportSize({ width: 1120, height: 744 })
+  await shot('sites-wide')
+  await page.setViewportSize({ width: 940, height: 650 })
+  await click('Настройки')
+  await checkDNSAlignment()
+  assert.equal(await page.locator('[data-setting=AutoConnect]').count(), 0)
+  await shot('settings-ru')
+  await page.locator('[data-dns]').click()
+  await page.locator('[data-protocol=tls]').click()
+  await page.locator('[data-dns-primary] .trigger').click()
+  await page.locator('[data-value=google]').click()
+  await page.locator('[data-fallback]').click()
+  await page.getByText(/Активные соединения TUN прервутся/).waitFor()
+  await shot('dns')
+  await page.locator('[data-dns-add]').click()
+  await page.locator('[data-dns-name]').fill('Мой DNS')
+  await page.locator('[data-dns-address]').fill('dns.example.org:853')
+  await page.locator('[data-dns-ip]').fill('203.0.113.53')
+  await shot('dns-new')
+  await page.locator('dialog .primary').click()
+  await page.locator('[data-dns-edit]').click()
+  await page.locator('[data-dns-name]').fill('Домашний DNS')
+  await page.locator('dialog .primary').click()
+  await page.locator('[data-dns-primary] .trigger').click()
+  await page.locator('[data-value=google]').click()
+  await page.locator('[data-dns-reserve] .trigger').click()
+  await page.locator('[data-dns-reserve] [data-value="custom:Домашний DNS"]').click()
+  await page.locator('[data-dns-reserve] [role=listbox]').waitFor({ state: 'hidden' })
+  await shot('dns-reserve')
+  await page.locator('dialog .primary').click()
+  await page.getByText('Google · DoT').waitFor()
+  await page.locator('[data-dns]').click()
+  assert.equal(await page.locator('[data-fallback]').getAttribute('aria-checked'), 'true')
+  assert.match(await page.locator('[data-dns-reserve] .trigger').innerText(), /Домашний DNS/)
+  await page.locator('[data-dns-primary] .trigger').click()
+  await page.locator('[data-dns-primary] [data-value="custom:Домашний DNS"]').click()
+  await page.locator('[data-dns-edit]').click()
+  await page.locator('[data-dns-delete]').click()
+  await page.locator('[data-path=direct]').click()
+  await page.locator('[data-protocol=system]').click()
+  assert.equal(await page.locator('[data-dns-primary]').count(), 0)
+  await page.keyboard.press('Escape')
+  await page.getByText('Google · DoT').waitFor()
+  await page.locator('[data-settings-export]').click()
+  assert.equal(await page.locator('[data-export-dns]').isChecked(), false)
+  await shot('export')
+  await page.locator('[data-export-dns]').check()
+  await page.locator('dialog .primary').click()
+  await page.getByRole('status').click()
+  assert.deepEqual(await page.evaluate(() => window.exportCall), {
+    lang: 'ru',
+    dark: true,
+    includeCustom: true,
+  })
+  await page.locator('[data-settings-import]').click()
+  assert.equal(await page.locator('dialog[open]').count(), 0)
+  await page.evaluate(
+    () =>
+      (window.filePreview = {
+        mode: 'selective',
+        language: 'ru',
+        dark: true,
+        rules: [{}, {}],
+        preferences: { AutoStart: true, CloseToTray: true },
+      }),
+  )
+  await page.locator('[data-settings-import]').click()
+  await page.getByText('Сохранить текущие', { exact: true }).waitFor()
+  await page.locator('[data-apply-prefs]').check()
+  await shot('import')
+  await page.keyboard.press('Escape')
+  assert.equal(await page.evaluate(() => window.applyCall), undefined)
+  await page.locator('[data-settings-import]').click()
+  assert.equal(await page.locator('[data-apply-prefs]').isChecked(), false)
+  await page.locator('dialog .primary').click()
+  await page.getByRole('status').click()
+  assert.equal(await page.evaluate(() => window.applyCall.usePrefs), false)
+  await page.locator('[data-exit]').click()
+  await page.keyboard.press('Escape')
+  assert.equal(await page.evaluate(() => window.quitClick), undefined)
+  await click('Обзор')
+  for (const [m, caption] of [
+    ['global', 'Глобальный'],
+    ['selective', 'Выборочный'],
+  ]) {
+    await page.evaluate((next) => window.simulateTray(next), m)
+    await page.locator('[data-routing] b').filter({ hasText: caption }).waitFor()
+  }
+  for (const mode of ['global', 'selective']) {
+    await page.locator('[data-routing]').click()
+    const option = page.locator('[data-mode="' + mode + '"]')
+    await option.click()
+    assert.equal(await option.getAttribute('aria-pressed'), 'true')
+    await page.getByText(/Активные соединения TUN прервутся/).waitFor()
+    if (mode === 'global') await shot('mode')
+    await page.locator('dialog .primary').click()
+    await page.locator('dialog').waitFor({ state: 'hidden' })
+    assert.equal(
+      await page.locator('[data-routing] b').innerText(),
+      mode === 'global' ? 'Глобальный' : 'Выборочный',
+    )
+    await page.getByRole('status').click()
+    await click('Правила')
+    const notice = page.locator('.rules > small[data-rule-notice]')
+    assert.ok(await notice.isVisible())
+    assert.match(
+      await notice.innerText(),
+      mode === 'global' ? /В выборочном режиме/ : /При применении правил/,
+    )
+    if (mode === 'selective') await shot('rules-dark')
+    await click('Обзор')
+  }
   await click('Отключиться')
   await page.getByText('Нет активного подключения').waitFor()
   assert.equal(await page.locator('.chart g path[fill=none]').first().getAttribute('d'), '')
@@ -161,6 +574,9 @@ try {
   await click('Светлая тема')
   await page.setViewportSize({ width: 1120, height: 744 })
   await click('Правила')
+  const plainNotice = page.locator('.rules > small[data-rule-notice]')
+  assert.equal(await plainNotice.innerText(), 'При применении правил активные соединения TUN прервутся.')
+  assert.equal(await plainNotice.evaluate((el) => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)')
   await shot('rules')
   await button('Ниже').first().click()
   assert.equal(await page.locator('.ruleName b').first().innerText(), 'Discord и браузер')
@@ -181,8 +597,8 @@ try {
   await click('Действие')
   await page.getByRole('option', { name: 'Блокировка' }).click()
   await page.locator('dialog .primary').click()
-  await page.getByText('Поиск по строке включает', { exact: false }).waitFor()
-  await click('Сохранить')
+  await page.locator('dialog[open]').waitFor({ state: 'hidden' })
+  assert.equal(await page.locator('.rules .actions, .rules .explain').count(), 0)
   const saved = await page.evaluate(async () => (await window.go.main.App.Load()).Rules)
   assert.equal(saved[0].name, 'Discord и браузер')
   assert.equal(saved[3].processes.length, 3)
@@ -190,6 +606,16 @@ try {
   assert.equal(saved[3].domains.length, 2)
   assert.equal(saved[3].action, 'block')
   await page.getByText('Правила сохранены', { exact: true }).waitFor()
+  await button('Изменить').last().click()
+  await page.locator('dialog input').fill('Изменено')
+  await click('Готово')
+  assert.equal(
+    await page.evaluate(async () => (await window.go.main.App.Load()).Rules.at(-1).name),
+    'Изменено',
+  )
+  await page.locator('.rule .tools').last().locator('button').last().click()
+  await page.locator('dialog .primary').click()
+  assert.equal(await page.evaluate(async () => (await window.go.main.App.Load()).Rules.length), 3)
   await click('Обзор')
   await click('Подключиться')
   await button('Отключиться').waitFor()
@@ -204,7 +630,45 @@ try {
       return Math.abs(y(el.querySelector('input')) - y(el.querySelector('svg'))) < 1
     }),
   )
+  await page.evaluate(() => (window.mockPaste = { Text: 'socks5://203.0.113.1:1080', Subscription: false }))
+  await page.keyboard.press('Control+v')
+  assert.equal(await page.locator('dialog input').first().inputValue(), 'Manual-1')
+  assert.equal(await page.locator('dialog textarea').inputValue(), 'socks5://203.0.113.1:1080')
+  await page.keyboard.press('Escape')
+  await page.locator('[data-edit]').click()
+  await page.locator('[data-overwrite]').waitFor()
+  assert.equal(await page.locator('[data-copy]').count(), 0)
+  await page.locator('[data-host]').fill('changed.example.org')
+  await shot('subscription-entry')
+  await page.locator('dialog input[type=checkbox]').check()
+  await page.locator('dialog textarea').fill('socks5://203.0.113.8:8080')
+  await page.locator('dialog .primary').click()
+  await page.getByRole('status').click()
+  assert.equal(await page.evaluate(() => window.edited.Replacement), 'socks5://203.0.113.8:8080')
+  await click('Создать группу')
+  await page.locator('dialog input').fill('Европа')
+  await page.locator('dialog .primary').click()
+  await page.locator('[data-move]').click()
+  await page.locator('dialog .trigger').click()
+  await page.locator('dialog [data-value=g]').click()
+  await page.locator('dialog .primary').click()
+  await page.locator('.timing').click()
+  await page.getByText('42 мс', { exact: true }).waitFor()
+  await click('Фильтр по группе')
+  await page.locator('[data-value=g]').click()
+  await page.getByRole('status').click()
+  await page.locator('[data-fold=g]').click()
+  await page.locator('.server').waitFor({ state: 'detached' })
+  await page.locator('[data-fold=g]').click()
+  await page.locator('[data-rename-group]').click()
+  await page.locator('dialog input').fill('Запад')
+  await page.locator('dialog .primary').click()
+  await page.locator('[data-fold=g]').filter({ hasText: 'Запад' }).waitFor()
+  await page.getByRole('status').click()
   await shot('connections')
+  await click('Удалить группу')
+  await page.locator('dialog .primary').click()
+  await page.getByText('Все подключения', { exact: true }).waitFor()
   await click('Выбрано')
   await click('Выбрать')
   await click('Добавить подключение')
@@ -215,6 +679,113 @@ try {
   )
   await page.keyboard.press('Escape')
   for (const key of ['Подписки', 'Журнал', 'Настройки', 'Обзор']) await click(key)
+  await page.goto(new URL('./ui/dist/index.html#countries', import.meta.url).href)
+  await page.reload()
+  await click('Подключения')
+  await page.locator('[data-entry="5"] [data-country=FI]').waitFor()
+  assert.equal(await page.locator('[data-unknown]').count(), 2)
+  assert.equal(await page.locator('[data-entry="3"] b').innerText(), 'JP-01')
+  assert.match(await page.locator('[data-entry="1"]').innerText(), /VLESS · XHTTP · FinalMask/)
+  assert.match(await page.locator('[data-entry="3"]').innerText(), /VLESS · gRPC/)
+  assert.equal(await page.locator('[data-entry="2"] b').innerText(), 'Demo · 2')
+  assert.doesNotMatch(await page.locator('body').innerText(), /Амстердам|Frankfurt|Helsinki/)
+  const masked = page.locator('[data-entry="4"]')
+  assert.doesNotMatch(await masked.innerText(), /203\.0\.113\.4/)
+  // Sample layout, including collapse, instead of checking only the final text.
+  const checkResize = async (container, trigger, expands) => {
+    const heights = await container.evaluate(async (box, selector) => {
+      const frame = () => new Promise((r) => requestAnimationFrame(r))
+      const samples = [box.offsetHeight]
+      box.querySelector(selector).click()
+      const start = performance.now()
+      do {
+        await frame()
+        samples.push(box.offsetHeight)
+      } while (performance.now() - start < 550)
+      return samples
+    }, trigger)
+    assert.ok(new Set(heights).size >= 3, 'Expected intermediate heights for ' + trigger + ': ' + heights)
+    assert.equal(heights.at(-1) > heights[0], expands)
+  }
+  await checkResize(masked, '[data-address]', true)
+  assert.equal(await masked.locator('.endpoint').innerText(), '203.0.113.4:443')
+  await checkResize(masked, '[data-address]', false)
+  await page.locator('.endpoint').waitFor({ state: 'detached' })
+  await page.locator('.search input').fill('Frankfurt')
+  await click('Проверить список')
+  await page.getByText('38 мс').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.checked), ['2'])
+  await page.locator('.search input').fill('')
+  await page.evaluate(() => {
+    window.slow = true
+  })
+  await click('Проверить список')
+  await page.waitForFunction(() => !!window.finish)
+  await click('Остановить проверку')
+  await page.evaluate(() => {
+    window.slow = false
+  })
+  await click('Проверить список')
+  await page.getByText('57 мс').waitFor()
+  await click('Сначала быстрые')
+  const ids = () => page.locator('.server').evaluateAll((nodes) => nodes.map((el) => el.dataset.entry))
+  assert.deepEqual(await ids(), ['2', '1', '6', '5', '3', '4'])
+  await page.locator('[data-entry="6"] [data-country=FR]').waitFor()
+  await page.waitForFunction(() =>
+    Array.from(document.querySelectorAll('.server img')).every((el) => el.naturalWidth > 0),
+  )
+  await shot('countries')
+  await click('Порядок источника')
+  await click('Способ проверки')
+  await page.locator('[data-value=tcp]').click()
+  assert.ok(await page.locator('[data-entry="2"] .timing').isDisabled())
+  await page.locator('[data-entry="1"] .timing').click()
+  await page.getByText('18 мс').waitFor()
+  await click('Настройки')
+  await click('English')
+  await click('Connections')
+  await page.getByText('Germany', { exact: true }).waitFor()
+  await page.setViewportSize({ width: 940, height: 650 })
+  await shot('countries-en')
+  await page.reload()
+  await click('Connections')
+  await page.locator('[data-entry="6"] [data-country=FR]').waitFor()
+  await page.locator('[data-entry="2"] [data-country=DE]').waitFor()
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('exit-countries'))['2']), undefined)
+  await page.locator('[data-entry="2"] [data-select]').click()
+  await click('Overview')
+  await page.locator('.power').click()
+  await page.locator('.power.online').waitFor()
+  await page.getByText('Germany', { exact: true }).waitFor()
+  assert.equal(await page.evaluate(() => window.countryLookups), undefined)
+  await click('Tests')
+  await click('Test all')
+  await page.locator('[data-site=cloudflare] [data-result=ok]').waitFor()
+  await shot('sites-en')
+  await page.goto(new URL('./ui/dist/index.html#limits', import.meta.url).href)
+  await page.reload()
+  await click('Subscriptions')
+  await page.getByText(/Remaining 0 B \/ 8 B · Expired/).waitFor()
+  await page.getByText('Unlimited · Used 0 B · No expiry').hover()
+  await page
+    .getByRole('tooltip')
+    .filter({ hasText: /As of .*\d\d:\d\d/ })
+    .waitFor()
+  assert.equal(await page.locator('.usage').count(), 3)
+  assert.equal(await page.locator('.usage progress').count(), 2)
+  assert.equal(
+    await page
+      .locator('.usage progress')
+      .last()
+      .evaluate((el) => el.position),
+    1,
+  )
+  await page.evaluate(() => (window.mockPaste = { Text: '', Subscription: false }))
+  await page.locator('[data-paste]').click()
+  await page.getByText(/Copy an HTTPS subscription URL/).waitFor()
+  assert.equal(await page.locator('dialog[open]').count(), 0)
+  await click('Settings')
+  await click('Русский')
   await page.goto(new URL('./ui/dist/index.html#empty', import.meta.url).href)
   await page.reload()
   await page.getByText('Выбрать подключение', { exact: true }).waitFor()
@@ -227,8 +798,237 @@ try {
   await click('Выбрать EXE')
   await page.locator('dialog .primary').click()
   await click('Обзор')
-  await click('Отменить изменения')
+  assert.equal(await page.evaluate(async () => (await window.go.main.App.Load()).Rules.length), 1)
   await page.getByText('Не выбрано подключение').waitFor()
+  assert.equal(await page.locator('html').getAttribute('lang'), 'ru')
+  await click('Настройки')
+  await click('English')
+  await checkDNSAlignment()
+  await shot('settings-en')
+  await page.locator('[data-dns]').click()
+  await page.getByText(/through the proxy to Google over HTTPS/).waitFor()
+  await page.locator('[data-protocol=https]').click()
+  await page.locator('dialog .primary').click()
+  await page.getByText('Cloudflare · DoH').waitFor()
+  for (const [key, initial] of [
+    ['AutoStart', false],
+    ['CloseToTray', true],
+  ]) {
+    const button = page.locator('[data-setting="' + key + '"]')
+    assert.equal(await button.getAttribute('aria-checked'), String(initial))
+    await button.click()
+    await page.locator('[data-setting="' + key + '"][aria-checked="' + !initial + '"]').waitFor()
+  }
+  await click('Log')
+  await page.getByText('Interface started').waitFor()
+  await click('Overview')
+  await page.getByText('No connection selected').waitFor()
+  await page.reload()
+  await shot('empty-en')
+  await click('Rules')
+  assert.equal(
+    await page.locator('[data-rule-notice]').innerText(),
+    'Applying rules will interrupt active TUN connections.',
+  )
+  await click('Add rule')
+  await click('Action')
+  await page.getByRole('option', { name: 'Direct' }).click()
+  await page.locator('dialog .primary').click()
+  await page.getByText('Add at least one condition.', { exact: true }).waitFor()
+  await page.keyboard.press('Escape')
+  await click('Settings')
+  await page.evaluate(
+    () =>
+      (window.filePreview = {
+        mode: 'global',
+        language: 'ru',
+        dark: true,
+        rules: [],
+        dns: { protocol: 'https', provider: 'google' },
+        preferences: { AutoStart: true, CloseToTray: true },
+      }),
+  )
+  await page.locator('[data-settings-import]').click()
+  await page.getByText('Google · DoH', { exact: true }).waitFor()
+  await page.locator('[data-apply-prefs]').check()
+  await page.locator('dialog .primary').click()
+  await page.getByText('Настройки импортированы', { exact: true }).waitFor()
+  assert.equal(await page.evaluate(() => window.applyCall.usePrefs), true)
+  await page.locator('.shell.dark [data-setting=AutoStart][aria-checked=true]').waitFor()
+  await page.getByRole('status').click()
+  await page.locator('[data-exit]').click()
+  await page.locator('dialog .primary').click()
+  await page.waitForFunction(() => window.quitClick)
+  await click('Обзор')
+  await page.locator('[data-routing] b').filter({ hasText: 'Глобальный' }).waitFor()
+  await page.goto(new URL('./ui/dist/index.html#waiting', import.meta.url).href)
+  await page.reload()
+  await page.locator('.hero p').filter({ hasText: 'Ждём ответа службы' }).waitFor()
+  for (const [phase, text] of [
+    ['network', 'Ждём сеть'],
+    ['refresh', 'обновления подписок'],
+    ['retry', 'Повторим автоматически'],
+  ]) {
+    await page.evaluate((value) => (window.testPhase = value), phase)
+    await page.locator('.hero p').filter({ hasText: text }).waitFor()
+  }
+  await page.goto(new URL('./ui/dist/index.html#portable', import.meta.url).href)
+  await page.reload()
+  await page.locator('.hero p').filter({ hasText: 'Служба не установлена' }).waitFor()
+  await shot('idle-dark')
+  await click('Подключения')
+  await page.locator('[data-entry="1"] .timing').click()
+  await button('Открыть настройки').waitFor()
+  await page.keyboard.press('Escape')
+  await click('Подписки')
+  await click('Обновить')
+  await page.getByText('Подписка обновлена', { exact: true }).waitFor()
+  assert.equal(await page.evaluate(() => window.refreshed.state), 'offline')
+  await page.getByRole('status').click()
+  await shot('subscriptions-dark')
+  await page.locator('[data-schedule]').click()
+  await page.locator('[data-follow]').check()
+  await shot('edit-subscription')
+  await page.keyboard.press('Escape')
+  await click('Обзор')
+  await click('Подключиться')
+  await click('Открыть настройки')
+  await page.locator('[data-setup]').waitFor()
+  await shot('portable')
+  await page.locator('[data-setup]').click()
+  await page.evaluate(() => (window.cancelSetup = true))
+  await page.locator('dialog .primary').click()
+  await page.locator('dialog').getByText('Запрос прав администратора отменён.').waitFor()
+  await page.locator('[data-service]').filter({ hasText: 'Служба не установлена' }).waitFor()
+  await page.locator('dialog .primary').click()
+  await page.locator('[data-service]').filter({ hasText: 'Служба установлена' }).waitFor()
+  await click('Обзор')
+  await click('Подключиться')
+  await click('Настройки')
+  assert.ok(await page.locator('[data-setup]').isDisabled())
+  await click('Подписки')
+  await click('Обновить')
+  await page.getByText('Подписка обновлена', { exact: true }).waitFor()
+  assert.equal(await page.evaluate(() => window.refreshed.state), 'connected')
+  await click('Обзор')
+  await click('Отключиться')
+  await click('Настройки')
+  await page.locator('[data-setup]').click()
+  await page.locator('dialog .primary').click()
+  await page.locator('[data-service]').filter({ hasText: 'Служба не установлена' }).waitFor()
+  await page.goto(new URL('./ui/dist/index.html#upgrade', import.meta.url).href)
+  await page.reload()
+  await click('Настройки')
+  await page.locator('[data-service]').filter({ hasText: 'обновите службу' }).waitFor()
+  await page.locator('[data-setup]').click()
+  await page.locator('dialog').getByText(/заменит ядро на Xray/).waitFor()
+  await page.locator('dialog .primary').click()
+  await page.locator('[data-service]').filter({ hasText: 'Служба установлена' }).waitFor()
+  await page.goto(new URL('./ui/dist/index.html#groups', import.meta.url).href)
+  await page.reload()
+  await click('Подключения')
+  const badRow = page.locator('[data-entry="7"]')
+  assert.ok(await badRow.locator('[data-select]').isDisabled())
+  assert.equal(await badRow.locator('[data-edit],[data-address],.timing').count(), 0)
+  assert.equal(((await badRow.innerText()).match(/Demo/g) || []).length, 1)
+  assert.equal(await page.locator('.server').count(), 3)
+  await page.locator('[data-entry="8"] .profile-issue').filter({ hasText: 'Без фрагментации' }).waitFor()
+  assert.ok(await page.locator('[data-entry="8"] [data-select]').isEnabled())
+  await shot('groups')
+  await page.locator('[data-fold=g]').click()
+  await page.reload()
+  await click('Подключения')
+  assert.equal(await page.locator('[data-fold=g]').getAttribute('aria-expanded'), 'false')
+  await page.locator('.search input').fill('vmess')
+  await badRow.waitFor()
+  await page.locator('.search input').fill('')
+  await page.locator('[data-fold=g]').click()
+  await click('Проверить список')
+  await page.waitForFunction(() => window.checked?.length === 2)
+  assert.deepEqual(await page.evaluate(() => window.checked), ['1', '8'])
+  await click('Подписки')
+  await click('Добавить подписку')
+  const choice = page.locator('dialog .group-choice .trigger')
+  assert.ok(await choice.isEnabled())
+  await page.locator('[data-group-auto]').check()
+  assert.ok(await choice.isDisabled())
+  await page.locator('[data-group-auto]').uncheck()
+  await page.setViewportSize({ width: 1120, height: 940 })
+  await page.waitForTimeout(300)
+  await checkResize(page.locator('dialog[open]'), '.group-choice .trigger', true)
+  await checkResize(page.locator('dialog[open]'), '[data-value=g]', false)
+  await page.setViewportSize({ width: 940, height: 650 })
+  await page.keyboard.press('Escape')
+  await click('Подключения')
+  await page.locator('[data-remove-group]').first().click()
+  await page.locator('[data-purge]').check()
+  await shot('purge')
+  await page.locator('dialog .primary').click()
+  await page.locator('[data-fold=g]').waitFor({ state: 'detached' })
+  assert.equal(await page.evaluate(() => window.removedGroup), 'g')
+  await click('Подписки')
+  await page.getByText('EmptySource', { exact: true }).waitFor()
+  await click('Тесты')
+  const editor = page.locator('[data-site-editor]')
+  await page.locator('[data-site=discord] [data-site-edit]').click()
+  await editor.locator('[data-site-name]').fill('Мой тест')
+  await editor.locator('[data-site-url]').fill('https://example.org/check')
+  await editor.locator('[data-svg-file]').click()
+  assert.equal(await editor.locator('[data-site-name]').inputValue(), 'Мой тест')
+  const rawIcon =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#35d4c3"/></svg>'
+  await page.evaluate((raw) => (window.mockSVG = raw), rawIcon)
+  await editor.locator('[data-svg-file]').click()
+  await editor.locator('img').waitFor()
+  await editor.locator('[data-svg-toggle]').click()
+  const code = editor.locator('[data-svg-code]')
+  assert.equal(await code.inputValue(), rawIcon)
+  await code.fill(rawIcon.replace('</svg>', '<script>alert(1)</script></svg>'))
+  await editor.locator('[role=alert]').waitFor()
+  assert.ok(await editor.locator('.primary').isDisabled())
+  await code.fill(rawIcon.replace('#35d4c3', '#90e0d9'))
+  await editor.locator('[role=alert]').waitFor({ state: 'hidden' })
+  await shot('site-editor')
+  await editor.locator('.primary').click()
+  await page.locator('[data-site=discord] [data-run]').click()
+  await page.locator('[data-site=discord] [data-result=ok]').waitFor()
+  assert.equal(await page.evaluate(() => window.customRequest), 'https://example.org/check')
+  await page.locator('[data-site-add]').click()
+  await editor.locator('[data-site-name]').fill('Пример')
+  await editor.locator('[data-site-url]').fill('https://example.org/?token=fake')
+  await editor.locator('.primary').click()
+  await editor.locator('[role=alert]').waitFor()
+  await editor.locator('[data-site-url]').fill('https://example.org/')
+  await editor.locator('.primary').click()
+  await page.getByText('Пример', { exact: true }).waitFor()
+  await page.reload()
+  await click('Тесты')
+  assert.equal(await page.locator('[data-site]').count(), 10)
+  await page.getByText('Мой тест', { exact: true }).waitFor()
+  await page.waitForFunction(
+    () => document.querySelector('[data-site=discord] .site-symbol img')?.naturalWidth > 0,
+  )
+  for (const key of ['discord', 'site-']) {
+    await page.locator('[data-site^="' + key + '"] [data-site-edit]').click()
+    await editor.locator('[data-delete-test]').click()
+    await editor.locator('.primary').click()
+    await editor.waitFor({ state: 'detached' })
+  }
+  await page.reload()
+  await click('Тесты')
+  assert.equal(await page.locator('[data-site]').count(), 8)
+  assert.equal(await page.locator('[data-site=discord]').count(), 0)
+  for (const [locale, expected] of [
+    ['en-GB', 'en'],
+    ['de-DE', 'en'],
+    ['ru-RU', 'ru'],
+  ]) {
+    const fresh = await browser.newPage({ locale })
+    await fresh.goto(new URL('./ui/dist/index.html', import.meta.url).href)
+    await fresh.locator('nav').waitFor()
+    assert.equal(await fresh.locator('html').getAttribute('lang'), expected)
+    await fresh.close()
+  }
   assert.deepEqual(errors, [])
   console.log('Desktop interaction checks passed')
 } finally {

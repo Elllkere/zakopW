@@ -1,7 +1,22 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, onUnmounted, nextTick } from 'vue'
+import { vSmoothDialog } from './smoothDialog'
+import { appError, language, t, setLanguage, translateError } from './i18n'
+import { computed, ref, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import {
+  Activity,
+  ClipboardPaste,
+  PackagePlus,
+  PackageMinus,
+  FileDown,
+  FileUp,
+  LogOut,
+  SlidersHorizontal,
   LayoutGrid,
+  ArrowDownWideNarrow,
+  SquareStop,
+  FolderPlus,
+  Folder,
+  Timer,
   Cable,
   Layers3,
   Split,
@@ -13,7 +28,9 @@ import {
   ListRestart,
   ArrowUp,
   ArrowDown,
-  Send,
+  Route,
+  MoveRight,
+  Languages,
   Ban,
   Minus,
   Square,
@@ -40,70 +57,517 @@ import {
   AlertTriangle,
   CheckCircle2,
 } from 'lucide-vue-next'
-import { api, frame, type Rules, type Rule, type Action, type State, type Entry } from './api'
+import {
+  api,
+  frame,
+  type Preferences,
+  type ServiceState,
+  type SettingsFile,
+  type Mode,
+  type DNS,
+  type DNSProvider,
+  type Rules,
+  type Rule,
+  type Action,
+  type State,
+  type Entry,
+  type ConnectionGroup,
+} from './api'
+import SubscriptionUsage from './SubscriptionUsage.vue'
 import Choice from './Choice.vue'
+import { labelCountry, leadingFlag, exitCountry, connectionName } from './countries'
+import { providers, providerName, reserve, changeProvider, selectPrimary, selectTransport } from './dns'
 import Tooltip from './Tooltip.vue'
+import SiteTests from './SiteTests.vue'
 import Traffic from './Traffic.vue'
-const nav = [
-  { name: 'Обзор', icon: LayoutGrid },
-  { name: 'Подключения', icon: Cable },
-  { name: 'Подписки', icon: Layers3 },
-  { name: 'Правила', icon: Split },
-  { name: 'Журнал', icon: ScrollText },
-  { name: 'Настройки', icon: Settings },
-]
-const groups = [
-  {
-    key: 'processes',
-    icon: AppWindow,
-    name: 'Процессы',
-    hint: 'Имя .exe отслеживает переносы. Полный путь привязывает правило к одному файлу.',
-    example: 'Discord.exe\nTelegram.exe',
-  },
-  {
-    key: 'domains',
-    icon: Globe2,
-    name: 'Домены',
-    hint: 'Без префикса — содержит. equal: точно · domain: с поддоменами · starts: начало · ends: конец.',
-    example: 'goog\nequal:example.com',
-  },
-  {
-    key: 'prefixes',
-    icon: Network,
-    name: 'IP и подсети',
-    hint: 'IPv4, IPv6 или подсеть в формате CIDR.',
-    example: '203.0.113.0/24',
-  },
-] as const
+const nav = computed(() => [
+  { name: t.value.overview, icon: LayoutGrid },
+  { name: t.value.connections, icon: Cable },
+  { name: t.value.subscriptions, icon: Layers3 },
+  { name: t.value.rules, icon: Split },
+  { name: t.value.events, icon: ScrollText },
+  { name: t.value.sites, icon: Activity },
+  { name: t.value.settings, icon: Settings },
+])
+const groups = computed(
+  () =>
+    [
+      {
+        key: 'processes',
+        icon: AppWindow,
+        name: t.value.processes,
+        hint: t.value.processHint,
+        example: 'Discord.exe\nTelegram.exe',
+      },
+      {
+        key: 'domains',
+        icon: Globe2,
+        name: t.value.domains,
+        hint: t.value.domainHint,
+        example: 'goog\nequal:example.com',
+      },
+      {
+        key: 'prefixes',
+        icon: Network,
+        name: t.value.networks,
+        hint: t.value.networkHint,
+        example: '203.0.113.0/24',
+      },
+    ] as const,
+)
 const page = ref(0),
   dark = ref(localStorage.getItem('theme') === 'dark')
+const prefs = ref<Preferences>()
+const service = ref<ServiceState>('')
+const edition = ref('')
+const serviceRow = ref<HTMLElement>()
+const setupLabel = computed(() => service.value === 'upgrade' ? t.value.serviceUpgrade : t.value.serviceInstall)
+const serviceText = computed(() =>
+  service.value === 'upgrade' ? t.value.serviceUpgradeNeeded :
+  service.value === 'missing'
+    ? t.value.serviceMissing
+    : service.value === 'conflict'
+      ? t.value.serviceConflict
+      : connected.value || waiting.value
+        ? t.value.serviceBusy
+        : state.value === 'offline'
+          ? t.value.serviceStopped
+          : t.value.serviceInstalled,
+)
+const preview = ref<SettingsFile>()
+const includeCustom = ref(false)
+const applyPrefs = ref(false)
+async function openSettings() {
+  if (!api || busy.value) return
+  busy.value = true
+  try {
+    const file = await api.OpenSettings()
+    if (!file) return
+    preview.value = file
+    applyPrefs.value = false
+    await open('settingsImport')
+  } catch (e) {
+    notify(errorMessage(e), true)
+  } finally {
+    busy.value = false
+  }
+}
+async function exportSettings() {
+  if (!api || busy.value) return
+  busy.value = true
+  try {
+    if (await api.ExportSettings(language.value, dark.value, includeCustom.value)) {
+      close()
+      notify('settingsExported')
+    }
+  } catch (e) {
+    problem.value = messageText(errorMessage(e))
+  } finally {
+    busy.value = false
+  }
+}
+const savingPref = ref(false)
+const options = [
+  { key: 'AutoStart', icon: AppWindow },
+  { key: 'CloseToTray', icon: ArrowDown },
+] as const
+function chooseLanguage(lang: 'en' | 'ru') {
+  setLanguage(lang)
+  void api?.SetLanguage(lang)
+}
+async function togglePref(name: keyof Preferences) {
+  if (!prefs.value || !api || savingPref.value) return
+  savingPref.value = true
+  try {
+    await api.SetPreference(name, !prefs.value[name])
+    prefs.value = await api.Preferences()
+  } catch (err) {
+    notify(errorMessage(err), true)
+  } finally {
+    savingPref.value = false
+  }
+}
+const phase = ref('')
+const waitMessage = computed(
+  () =>
+    ({
+      service: t.value.waitService,
+      network: t.value.waitNetwork,
+      refresh: t.value.waitRefresh,
+      retry: t.value.waitRetry,
+    })[phase.value] ?? t.value.waitHint,
+)
+const waiting = computed(() => state.value === 'waiting')
 const state = ref<State>('offline'),
   connected = computed(() => state.value === 'connected')
-const entries = ref<Entry[]>([]),
+const catalogRows = ref<Entry[]>([]),
+  entries = computed(() => catalogRows.value.filter((e) => !e.SourceOnly)),
   chosen = computed(() => entries.value.find((s) => s.Selected))
+const mode = ref<Mode>('selective')
+const dns = ref<DNS>({ protocol: '', provider: '', route: '', fallback: false })
+const nextDNS = ref<DNS>({ ...dns.value })
+const protocols = computed(() => ({
+  '': t.value.dnsAuto,
+  system: t.value.dnsSystem,
+  https: 'DoH',
+  tls: 'DoT',
+  udp: 'UDP',
+  tcp: 'TCP',
+}))
+const paths = computed(() => ({ proxy: t.value.dnsProxy, direct: t.value.direct }))
+const selectedCustom = computed(() =>
+  nextDNS.value.custom?.find(
+    (p) => p.protocol === nextDNS.value.protocol && 'custom:' + p.name === nextDNS.value.provider,
+  ),
+)
+const backups = computed(() => providers(nextDNS.value).filter((p) => p.value !== nextDNS.value.provider))
+const dnsChanged = computed(() => JSON.stringify(dns.value) !== JSON.stringify(nextDNS.value))
+const editingDNS = ref('')
+const provider = ref<DNSProvider>({ name: '', protocol: 'https', address: '' })
+async function providerEditor(edit = false) {
+  const selected = edit ? selectedCustom.value : undefined
+  editingDNS.value = selected ? nextDNS.value.provider : ''
+  const protocol = nextDNS.value.provider ? nextDNS.value.protocol : 'https'
+  provider.value = selected ? { ...selected } : { name: '', protocol, address: '' }
+  problem.value = ''
+  dialog.value = 'provider'
+  await nextTick()
+  box.value?.querySelector<HTMLInputElement>('[data-dns-name]')?.focus()
+}
+function backToDNS() {
+  dialog.value = 'dns'
+  problem.value = ''
+}
+async function commitProvider() {
+  const item = { ...provider.value }
+  if (!item.ip) delete item.ip
+  const updated = changeProvider(nextDNS.value, editingDNS.value, item)
+  busy.value = true
+  try {
+    await api!.ValidateDNS(updated)
+    nextDNS.value = updated
+    backToDNS()
+  } catch (err) {
+    problem.value = messageText(errorMessage(err))
+  } finally {
+    busy.value = false
+  }
+}
+function toggleFallback() {
+  nextDNS.value.fallback = !nextDNS.value.fallback
+  delete nextDNS.value.backup
+}
+function removeProvider() {
+  nextDNS.value = changeProvider(nextDNS.value, editingDNS.value)
+  backToDNS()
+}
+const nextMode = ref<Mode>('selective')
+const globalMode = computed(() => mode.value === 'global')
 const rules = ref<Rules>([])
-const draft = ref<Rules>([])
-const dirty = computed(() => JSON.stringify(rules.value) !== JSON.stringify(draft.value))
 const query = ref(''),
   dialog = ref(''),
   busy = ref(false),
   ready = ref(false),
   problem = ref(''),
-  toast = ref('')
+  toast = ref<Message>()
 const name = ref(''),
   input = ref(''),
   visible = ref(false),
-  index = ref(-1),
-  target = ref(0)
-const logs = ref<{ time: string; text: string; bad: boolean }[]>([])
-const list = computed(() =>
-  entries.value.filter((s) =>
-    [s.Host, s.Label, s.Scheme, s.Source].join(' ').toLowerCase().includes(query.value.toLowerCase()),
+  index = ref(-1)
+type Message = keyof typeof t.value | { error: string }
+function errorMessage(reason: unknown, fallback: Message = 'failed'): Message {
+  const error = appError(reason)
+  return error ? { error } : fallback
+}
+function messageText(msg: Message) {
+  return typeof msg === 'string' ? t.value[msg] : translateError(msg.error)
+}
+const logs = ref<{ time: Date; message: Message; bad: boolean }[]>([])
+const folders = ref<ConnectionGroup[]>([])
+const filter = ref('all'),
+  destination = ref('')
+const folder = (id: string) => folders.value.find((g) => g.ID === id)
+const groupOptions = computed(() => [
+  { value: '', label: t.value.noGroup },
+  ...folders.value.map((g) => ({ value: g.ID, label: g.Name })),
+])
+const createSourceGroup = ref(false)
+const deleteMembers = ref(false)
+const filterOptions = computed(() => [{ value: 'all', label: t.value.allGroups }, ...groupOptions.value])
+const currentGroup = computed(() => folder(filter.value))
+const remembered = computed(() =>
+  entries.value.find((s) => !s.Unsupported && !s.Selected && s.ID === currentGroup.value?.Last),
+)
+const moveItem = computed(() => entries.value.find((s) => s.ID === name.value))
+const moveOptions = computed(() => [
+  {
+    value: 'inherit',
+    label:
+      t.value.inheritGroup + ' · ' + (folder(moveItem.value?.SourceGroup ?? '')?.Name ?? t.value.noGroup),
+  },
+  ...groupOptions.value,
+])
+const testMode = ref<'https' | 'tcp'>('https')
+const testOptions = [
+  { label: 'HTTPS', value: 'https' },
+  { label: 'TCP', value: 'tcp' },
+]
+const sorted = ref(false)
+const measurements = ref<Record<'https' | 'tcp', Record<string, number>>>({ https: {}, tcp: {} })
+const timings = computed(() => measurements.value[testMode.value])
+const countryCache = 'exit-countries'
+function savedCountries(): Record<string, string> {
+  try {
+    const cache = JSON.parse(localStorage.getItem(countryCache) ?? '{}')
+    return Object.fromEntries(
+      Object.entries(cache).filter(([, v]) => typeof v === 'string' && exitCountry(v)),
+    ) as Record<string, string>
+  } catch {
+    return {}
+  }
+}
+const exits = ref(savedCountries())
+function cacheCountry(id: string, code: string) {
+  const row = entries.value.find((s) => s.ID === id)
+  if (!row || leadingFlag(row.Label) || !exitCountry(code)) return
+  exits.value[id] = code
+}
+watch(
+  exits,
+  (value) => {
+    try {
+      localStorage.setItem(countryCache, JSON.stringify(value))
+    } catch {
+      /* Storage may be read-only. */
+    }
+  },
+  { deep: true },
+)
+const activeLookup = computed(() =>
+  connected.value && chosen.value && !leadingFlag(chosen.value.Label) ? chosen.value.ID : '',
+)
+let locating = false
+async function locateActive() {
+  if (!api || locating) return
+  locating = true
+  try {
+    let id = activeLookup.value
+    while (id) {
+      const code = await api.ActiveCountry(id).catch(() => '')
+      if (id === activeLookup.value) {
+        cacheCountry(id, code)
+        break
+      }
+      id = activeLookup.value
+    }
+  } finally {
+    locating = false
+  }
+}
+watch(activeLookup, locateActive)
+const declared = computed(() => new Map(entries.value.map((s) => [s.ID, labelCountry(s.Label, s.Host)])))
+function country(entry: Entry) {
+  return leadingFlag(entry.Label) ?? exitCountry(exits.value[entry.ID]) ?? declared.value.get(entry.ID)
+}
+const shownAddress = ref('')
+function address(entry: Entry) {
+  return (entry.Host.includes(':') ? '[' + entry.Host + ']' : entry.Host) + ':' + entry.Port
+}
+const labelsByID = computed(() => {
+  const indexes = new Map<string, number>()
+  return new Map(
+    entries.value.map((s) => {
+      const index = (indexes.get(s.Source) ?? 0) + 1
+      indexes.set(s.Source, index)
+      const label = s.Label?.trim() || ''
+      const fallback = s.Source + ' · ' + index
+      const text =
+        label && label !== s.Host && label !== address(s) ? connectionName(label) || fallback : fallback
+      return [
+        s.ID,
+        (s.Host ? text.replaceAll(s.Host, '•••') : text).replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '•••'),
+      ] as const
+    }),
+  )
+})
+function protocol(entry: Entry) {
+  const transport = entry.Transport === 'grpc' ? 'gRPC' : entry.Transport?.toUpperCase()
+  return [entry.Scheme.toUpperCase(), transport, entry.FinalMask && 'FinalMask'].filter(Boolean).join(' · ')
+}
+function title(entry: Entry) {
+  return labelsByID.value.get(entry.ID) ?? entry.Source
+}
+const removalHint = computed(() => {
+  const removing = (s: Entry) =>
+    dialog.value === 'deleteGroup'
+      ? deleteMembers.value && s.Group === input.value
+      : dialog.value === 'remove' && s.Source === name.value
+  if (!chosen.value || !removing(chosen.value)) return ''
+  const next = entries.value.find((s) => !s.Unsupported && !removing(s))
+  const live = connected.value || waiting.value
+  if (!next) return live ? t.value.removeStop : ''
+  return (live ? t.value.removeReconnect : t.value.removeSwitch).replace('{name}', () => title(next))
+})
+function issue(s: Entry) {
+  const reasons: Record<string, string> = {
+    host: t.value.badEndpoint,
+    grpc: t.value.grpcUnavailable,
+    xhttp: t.value.xhttpUnavailable,
+    mask: t.value.maskUnavailable,
+    noFragment: t.value.noFragment,
+    protocol: t.value.protocolUnavailable,
+  }
+  return reasons[s.Issue || ''] ?? t.value.unsupportedHint
+}
+function canMeasure(s: Entry) {
+  return !s.Unsupported && (testMode.value === 'https' || s.Scheme !== 'hysteria2')
+}
+const job = ref<{ done: number; total: number; stop: boolean } | null>(null)
+const pending = ref<string[]>([])
+function stopChecks() {
+  if (!job.value) return
+  job.value.stop = true
+  void api?.CancelChecks().catch(() => {})
+}
+async function measure(rows: Entry[]) {
+  if (job.value || !api) return
+  const mode = testMode.value
+  if (mode === 'https' && service.value && service.value !== 'installed') return open('serviceNeed')
+  const queue = rows.filter(canMeasure).map((s) => s.ID)
+  if (!queue.length) return
+  job.value = { done: 0, total: queue.length, stop: false }
+  try {
+    for (let i = 0; i < queue.length && !job.value.stop; i += 3) {
+      pending.value = queue.slice(i, i + 3)
+      const results = await api.CheckConnections(pending.value, mode)
+      if (job.value.stop) break
+      for (const r of results) {
+        measurements.value[mode][r.ID] = r.Millis
+        if (mode === 'https' && r.Millis > 0) cacheCountry(r.ID, r.Country)
+      }
+      job.value.done += pending.value.length
+    }
+  } catch (e) {
+    if (!job.value.stop) notify(errorMessage(e), true)
+  } finally {
+    pending.value = []
+    job.value = null
+  }
+}
+function selectConnection(s: Entry) {
+  if (s.Unsupported || s.SourceOnly) return
+  return perform(
+    () => api!.Catalog('select', s.Selected ? 'none' : s.ID, ''),
+    connected.value ? 'switched' : 'updated',
+  )
+}
+function updateCatalog(data: { Entries: Entry[]; Groups: ConnectionGroup[]; Revision: number }) {
+  catalogRows.value = data.Entries
+  const allowed = new Set(data.Entries.filter((s) => !leadingFlag(s.Label)).map((s) => s.ID))
+  for (const id of Object.keys(exits.value)) if (!allowed.has(id)) delete exits.value[id]
+  folders.value = data.Groups ?? []
+  revision.value = data.Revision
+  if (filter.value && filter.value !== 'all' && !folder(filter.value)) filter.value = 'all'
+}
+const visibleRows = computed(() =>
+  entries.value.filter(
+    (s) =>
+      (filter.value === 'all' || (s.Group || '') === filter.value) &&
+      [
+        s.Host,
+        s.Label,
+        title(s),
+        country(s)?.code,
+        country(s)?.[language.value],
+        protocol(s),
+        s.Source,
+        folder(s.Group)?.Name,
+      ]
+        .join(' ')
+        .toLowerCase()
+        .includes(query.value.toLowerCase()),
   ),
 )
-const sources = computed(() =>
-  Array.from(new Set(entries.value.filter((s) => s.Subscription).map((s) => s.Source))),
+function order(id: string) {
+  const ms = timings.value[id]
+  return ms > 0 ? ms : ms === -1 ? Number.MAX_SAFE_INTEGER : Number.MAX_SAFE_INTEGER - 1
+}
+const list = computed(() =>
+  sorted.value ? [...visibleRows.value].sort((a, b) => order(a.ID) - order(b.ID)) : visibleRows.value,
 )
+const folded = ref<string[]>([])
+try {
+  const ids: unknown = JSON.parse(localStorage.getItem('foldedGroups') || '[]')
+  if (Array.isArray(ids)) folded.value = ids.filter((id) => typeof id === 'string')
+} catch {}
+function fold(id: string) {
+  const key = id || 'none'
+  const next = new Set(folded.value)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
+  folded.value = [...next].filter((k) => k === 'none' || folder(k))
+  try {
+    localStorage.setItem('foldedGroups', JSON.stringify(folded.value))
+  } catch {}
+}
+const sections = computed(() => {
+  const buckets = new Map<string, Entry[]>()
+  for (const s of list.value) {
+    const key = s.Group || ''
+    if (!buckets.has(key)) buckets.set(key, [])
+    buckets.get(key)!.push(s)
+  }
+  return [...folders.value, { ID: '', Name: t.value.noGroup }]
+    .filter(
+      (g) => buckets.has(g.ID) || (!query.value && g.ID && (filter.value === 'all' || filter.value === g.ID)),
+    )
+    .map((g) => ({
+      ...g,
+      rows: buckets.get(g.ID) ?? [],
+      expanded: !!query.value || !folders.value.length || !folded.value.includes(g.ID || 'none'),
+    }))
+})
+const sources = computed(() =>
+  Array.from(new Set(catalogRows.value.filter((s) => s.Subscription).map((s) => s.Source))),
+)
+const follow = ref(false)
+const originalSource = ref('')
+const refreshing = ref('')
+async function refreshSource(source: string) {
+  if (busy.value) return
+  refreshing.value = source
+  try {
+    await perform(() => api!.Catalog('refresh', source, ''), 'subscriptionUpdated')
+  } finally {
+    refreshing.value = ''
+  }
+}
+const hours = ref<number | ''>('')
+const schedule = (source: string) => catalogRows.value.find((e) => e.Source === source)?.Schedule
+function scheduleError(source: string) {
+  switch (schedule(source)?.Failure) {
+    case 'selection':
+      return t.value.scheduleSelection
+    case 'rate':
+      return t.value.scheduleRate
+    case 'timeout':
+      return t.value.scheduleTimeout
+    case 'certificate':
+      return t.value.scheduleCertificate
+    case 'format':
+      return t.value.scheduleFormat
+    default:
+      return t.value.scheduleFailed
+  }
+}
+function frequency(source: string) {
+  const plan = schedule(source)
+  const h = plan?.Follow ? plan.ServerHours : plan?.Hours
+  return h
+    ? (plan?.Follow ? t.value.scheduleServer : t.value.interval) + ' · ' + h + ' ' + t.value.scheduleUnit
+    : t.value.scheduleOff
+}
+const revision = ref(0)
 const count = (n: string) => entries.value.filter((s) => s.Source === n).length
 const box = ref<HTMLDialogElement>()
 let tick: number, hide: number
@@ -111,18 +575,68 @@ function theme(d: boolean) {
   dark.value = d
   localStorage.setItem('theme', d ? 'dark' : 'light')
 }
-function log(text: string, bad = false) {
-  logs.value.unshift({ text, bad, time: new Date().toLocaleTimeString('ru-RU') })
+function log(message: Message, bad = false) {
+  logs.value.unshift({ message, bad, time: new Date() })
   logs.value.length = Math.min(200, logs.value.length)
 }
-function notify(text: string, bad = false) {
+function notify(text: Message, bad = false) {
   log(text, bad)
   toast.value = text
   clearTimeout(hide)
-  hide = window.setTimeout(() => (toast.value = ''), bad ? 6500 : 3200)
+  hide = window.setTimeout(() => (toast.value = undefined), bad ? 6500 : 3200)
+}
+function freeSource(prefix: string) {
+  const used = new Set(catalogRows.value.map((e) => e.Source.toLowerCase()))
+  let i = 1
+  while (used.has(prefix.toLowerCase() + '-' + i)) i++
+  return prefix + '-' + i
+}
+async function paste() {
+  if (!api || !ready.value || dialog.value || busy.value) return
+  busy.value = true
+  try {
+    const data = await api.Paste()
+    if (!data.Text) return notify('pasteError', true)
+    await open(
+      data.Subscription ? 'subscribe' : 'import',
+      freeSource(data.Subscription ? 'Subscription' : 'Manual'),
+      data.Text,
+    )
+  } catch {
+    notify('pasteError', true)
+  } finally {
+    busy.value = false
+  }
+}
+function shortcut(e: KeyboardEvent) {
+  if (
+    !e.ctrlKey ||
+    e.altKey ||
+    e.shiftKey ||
+    e.code !== 'KeyV' ||
+    e.repeat ||
+    dialog.value ||
+    ![1, 2].includes(page.value)
+  )
+    return
+  if (e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.closest('input,textarea')))
+    return
+  e.preventDefault()
+  paste()
+}
+const editing = ref<Entry>()
+const replaceLink = ref(false)
+function editConnection(item: Entry) {
+  editing.value = { ...item }
+  replaceLink.value = false
+  open('edit')
 }
 function close() {
+  if (dialog.value === 'provider') return backToDNS()
   box.value?.close()
+  editing.value = undefined
+  preview.value = undefined
+  includeCustom.value = false
   dialog.value = ''
   problem.value = ''
   input.value = ''
@@ -130,7 +644,25 @@ function close() {
   visible.value = false
 }
 async function open(kind: string, n = '', v = '') {
+  createSourceGroup.value = false
+  deleteMembers.value = false
+  nextMode.value = mode.value
+  nextDNS.value = { ...dns.value }
+  const plan = kind === 'schedule' ? schedule(n) : undefined
+  originalSource.value = kind === 'schedule' ? n : ''
+  follow.value = plan?.Follow ?? false
+  hours.value = plan?.Hours || ''
   name.value = n
+  destination.value =
+    kind === 'schedule'
+      ? catalogRows.value.find((e) => e.Source === n)?.SourceGroup || ''
+      : kind === 'move'
+        ? moveItem.value?.Moved
+          ? moveItem.value.Group
+          : 'inherit'
+        : kind === 'import'
+          ? currentGroup.value?.ID || ''
+          : ''
   input.value = v
   problem.value = ''
   dialog.value = kind
@@ -141,28 +673,43 @@ async function open(kind: string, n = '', v = '') {
 }
 function go(i: number) {
   if (busy.value) return
-  if (page.value === 3 && dirty.value && i !== 3) {
-    target.value = i
-    open('discard')
-    return
-  }
   page.value = i
+  shownAddress.value = ''
+  if (i === 1) filter.value = 'all'
 
   query.value = ''
 }
-function reset() {
-  draft.value = JSON.parse(JSON.stringify(rules.value))
-}
 async function load() {
-  if (!api) throw 'Откройте приложение zakopW для доступа к клиенту.'
+  if (!api) throw t.value.openApp
   const data = await api.Load()
-  entries.value = data.Entries
+  edition.value = data.Edition
+  service.value = (await api.NetworkService?.()) ?? ''
+  updateCatalog(data)
+  if (data.DNS) dns.value = data.DNS
+  mode.value = data.Mode ?? 'selective'
   rules.value = data.Rules
   state.value = data.State
-  reset()
+  phase.value = data.State === 'waiting' ? ((await api.WaitPhase?.()) ?? '') : ''
   ready.value = true
+  powerError.value = undefined
 }
-async function perform(fn: () => Promise<unknown>, msg: string) {
+const powerError = ref<Message>()
+const powering = ref(false)
+function wave(i: number, side: number) {
+  const sign = side ? -1 : 1
+  const offset = (i - 10) * sign
+  return (
+    'M -10 ' +
+    (120 + offset * 8) +
+    ' C 150 ' +
+    (120 - sign * 150 + offset * 6) +
+    ' 204 ' +
+    (120 + sign * 165 - offset * 8) +
+    ' 465 ' +
+    (96 + offset * 2)
+  )
+}
+async function perform(fn: () => Promise<unknown>, msg: Message) {
   if (busy.value) return
   busy.value = true
   try {
@@ -171,9 +718,12 @@ async function perform(fn: () => Promise<unknown>, msg: string) {
     close()
     notify(msg)
   } catch (e) {
-    const text = typeof e === 'string' ? e : 'Операция не выполнена. Проверьте состояние клиента.'
+    const text = errorMessage(e)
     if (dialog.value) {
-      problem.value = text
+      problem.value = messageText(text)
+      log(text, true)
+    } else if (powering.value) {
+      powerError.value = text
       log(text, true)
     } else notify(text, true)
     if (api) state.value = await api.Status().catch(() => 'offline' as const)
@@ -181,35 +731,42 @@ async function perform(fn: () => Promise<unknown>, msg: string) {
     busy.value = false
   }
 }
-function power() {
-  if (connected.value) return perform(() => api!.Control('disconnect'), 'Отключено')
-  if (!chosen.value) return
-  if (state.value === 'offline') return open('offline')
-  return perform(() => api!.Control('connect'), 'Подключено')
+async function power() {
+  powerError.value = undefined
+  const stop = connected.value || waiting.value
+  if (!stop) {
+    if (!chosen.value) return
+    if (service.value && (service.value !== 'installed' || state.value === 'offline'))
+      return open('serviceNeed')
+    if (state.value === 'offline') return open('offline')
+  }
+  powering.value = true
+  try {
+    await perform(() => api!.Control(stop ? 'disconnect' : 'connect'), stop ? 'disconnected' : 'connected')
+  } finally {
+    powering.value = false
+  }
 }
 function reload() {
-  if (dirty.value) return notify('Сначала сохраните или отмените изменения правил.', true)
   if (connected.value) return open('reload')
-  perform(async () => {}, 'Каталог и правила перечитаны')
+  perform(async () => {}, 'reloaded')
 }
 function catalog(action: string, n: string, v = '') {
-  perform(() => api!.Catalog(action, n, v), 'Каталог подключений обновлён')
+  perform(() => api!.Catalog(action, n, v), 'updated')
 }
-const actions = {
-  proxy: { value: 'proxy', label: 'Прокси', icon: Send },
-  direct: { value: 'direct', label: 'Напрямую', icon: ArrowUpRight },
-  block: { value: 'block', label: 'Блокировка', icon: Ban },
-} as const
+const actions = computed(
+  () =>
+    ({
+      proxy: { value: 'proxy', label: t.value.proxy, icon: Route },
+      direct: { value: 'direct', label: t.value.direct, icon: MoveRight },
+      block: { value: 'block', label: t.value.block, icon: Ban },
+    }) as const,
+)
 const fields = ref({ processes: '', domains: '', prefixes: '' })
 function needsFullDNS(value: string) {
   return value.length > 0 && !/^(?:equal:|full:|domain:|sub:|\*?\.)/i.test(value)
 }
 const fullDNS = computed(() => fields.value.domains.split(/[\s,;]+/).some(needsFullDNS))
-const fullDraft = computed(() =>
-  draft.value.some(
-    (r, i) => r.domains.some(needsFullDNS) && draft.value.slice(i).some((item) => item.action !== 'direct'),
-  ),
-)
 const action = ref<Action>('proxy')
 const keys = new WeakMap<Rule, number>()
 let serial = 0
@@ -218,14 +775,20 @@ function keyFor(r: Rule) {
   return keys.get(r)!
 }
 function move(i: number, d: number) {
-  const item = draft.value.splice(i, 1)[0]
-  draft.value.splice(i + d, 0, item)
+  const next = [...rules.value]
+  const item = next.splice(i, 1)[0]
+  next.splice(i + d, 0, item)
+  return saveRules(next)
+}
+function confirmRemoval(i: number) {
+  index.value = i
+  open('removeRule', rules.value[i].name || t.value.rule + (i + 1))
 }
 function edit(i = -1) {
   index.value = i
-  const r = draft.value[i]
+  const r = rules.value[i]
   action.value = r?.action ?? 'proxy'
-  for (const { key } of groups) fields.value[key] = r?.[key].join('\n') || ''
+  for (const { key } of groups.value) fields.value[key] = r?.[key].join('\n') || ''
   open('rule', r?.name ?? '')
 }
 async function commitRule() {
@@ -236,7 +799,7 @@ async function commitRule() {
     domains: [],
     prefixes: [],
   }
-  for (const { key } of groups) {
+  for (const { key } of groups.value) {
     const unique = new Set<string>()
     const parts = fields.value[key].split(key === 'processes' ? /[\r\n;]+|(?<=\.exe),\s*/i : /[\s,;]+/)
     for (const raw of parts) {
@@ -248,43 +811,111 @@ async function commitRule() {
     }
   }
   if (!r.processes.length && !r.domains.length && !r.prefixes.length) {
-    problem.value = 'Укажите хотя бы одно условие.'
+    problem.value = t.value.needCondition
     return
   }
-  const next = [...draft.value]
+  const next = [...rules.value]
   next[index.value < 0 ? next.length : index.value] = r
+  return saveRules(next)
+}
+async function saveRules(next: Rules) {
+  if (busy.value) return
+  if (JSON.stringify(next) === JSON.stringify(rules.value)) return close()
   busy.value = true
   try {
-    await api!.Validate(next)
-    draft.value = next
+    await api!.Save(next)
+    rules.value = next
     close()
+    notify('saved')
   } catch (e) {
-    problem.value = typeof e === 'string' ? e : 'Проверьте значения полей.'
+    const error = errorMessage(e, 'invalid')
+    if (dialog.value) {
+      problem.value = messageText(error)
+      log(error, true)
+    } else notify(error, true)
   } finally {
     busy.value = false
   }
-}
-function submitSave() {
-  return perform(() => api!.Save(draft.value), 'Правила сохранены')
 }
 function submit() {
   const v = input.value.trim(),
     n = name.value.trim()
   switch (dialog.value) {
+    case 'serviceNeed':
+      close()
+      go(6)
+      return nextTick(() => serviceRow.value?.scrollIntoView({ block: 'center' }))
+    case 'serviceSetup':
+      return perform(() => api!.SetupNetwork('install'), 'serviceInstalled')
+    case 'serviceDelete':
+      return perform(() => api!.SetupNetwork('remove'), 'serviceRemoved')
+    case 'quitApp':
+      close()
+      return api!.QuitApp()
+    case 'settingsExport':
+      return exportSettings()
+    case 'settingsImport': {
+      const data = preview.value!
+      return perform(async () => {
+        await api!.ApplySettings(data, applyPrefs.value)
+        chooseLanguage(data.language)
+        theme(data.dark)
+        prefs.value = await api!.Preferences()
+      }, 'settingsImported')
+    }
     case 'rule':
       return commitRule()
-    case 'save':
-      return submitSave()
+    case 'provider':
+      return commitProvider()
+    case 'dns':
+      if (!dnsChanged.value) return close()
+      return perform(() => api!.SetDNS(nextDNS.value), 'updated')
+    case 'mode':
+      if (nextMode.value === mode.value) return close()
+      return perform(() => api!.SetMode(nextMode.value), 'updated')
+    case 'removeRule':
+      return saveRules(rules.value.filter((_, i) => i !== index.value))
     case 'reload':
-      return perform(() => api!.Control('reload'), 'Подключение перезапущено')
-    case 'discard':
-      reset()
-      close()
-      go(target.value)
-      return
+      return perform(() => api!.Control('reload'), 'restarted')
+    case 'edit': {
+      const item = editing.value!
+      return perform(async () => {
+        await api!.EditConnection({
+          ID: item.ID,
+          Label: item.Label,
+          Host: item.Host,
+          Port: Number(item.Port),
+          Replacement: replaceLink.value ? v : '',
+        })
+        delete measurements.value.https[item.ID]
+        delete measurements.value.tcp[item.ID]
+        delete exits.value[item.ID]
+      }, 'updated')
+    }
     case 'import':
+      return perform(() => api!.ImportInto(n, v, destination.value), 'updated')
+    case 'group':
+      return catalog('group', v, n)
+    case 'deleteGroup':
+      return catalog(deleteMembers.value ? 'purgeGroup' : 'ungroup', v)
+    case 'move':
+      return catalog('move', n, destination.value)
     case 'subscribe':
-      return catalog(dialog.value, n, v)
+    case 'schedule': {
+      const edit = dialog.value === 'schedule'
+      return perform(
+        () =>
+          api!.Subscription(
+            n,
+            v,
+            originalSource.value,
+            follow.value,
+            hours.value || 0,
+            !edit && createSourceGroup.value ? '@subscription' : destination.value,
+          ),
+        edit ? 'scheduleSaved' : 'updated',
+      )
+    }
     case 'remove':
       return catalog('remove', n)
     default:
@@ -293,61 +924,120 @@ function submit() {
 }
 async function browse() {
   try {
-    const p = await api?.Browse()
+    const p = await api?.Browse(language.value)
     if (p) fields.value.processes = [fields.value.processes.trim(), p].filter(Boolean).join('\n')
   } catch {
-    problem.value = 'Не удалось открыть диалог выбора.'
+    problem.value = t.value.browseFailed
   }
 }
-const titles: Record<string, string> = {
-  mode: 'Режим работы',
-  offline: 'Сетевой клиент недоступен',
-  remove: 'Удалить источник?',
-  subscribe: 'Новая подписка',
-  import: 'Добавить подключение',
-  discard: 'Отменить изменения?',
-  save: 'Применить правила?',
-  reload: 'Перезапустить подключение?',
-}
-const labels: Record<string, string> = {
-  remove: 'Удалить',
-  subscribe: 'Добавить',
-  import: 'Импортировать',
-  discard: 'Отменить изменения',
-  save: 'Применить',
-  reload: 'Перезапустить',
-}
+const titles = computed<Record<string, string>>(() => ({
+  provider: editingDNS.value ? t.value.dnsEdit : t.value.dnsNew,
+  dns: t.value.dnsTitle,
+  serviceNeed: t.value.serviceName,
+  serviceSetup: t.value.serviceName,
+  serviceDelete: t.value.serviceName,
+  quitApp: t.value.quitApp,
+  settingsImport: t.value.settingsImport,
+  settingsExport: t.value.settingsExport,
+  mode: t.value.mode,
+  offline: t.value.unavailable,
+  remove: t.value.removeQuestion,
+  group: input.value ? t.value.renameGroup : t.value.createGroup,
+  deleteGroup: t.value.deleteGroup,
+  move: t.value.groupMove,
+  edit: t.value.editConnection,
+  schedule: t.value.scheduleTitle,
+  subscribe: t.value.newSubscription,
+  import: t.value.addConnection,
+  removeRule: t.value.removeRule,
+  reload: t.value.reloadQuestion,
+}))
+const labels = computed<Record<string, string>>(() => ({
+  remove: t.value.remove,
+  group: t.value.save,
+  move: t.value.save,
+  deleteGroup: t.value.remove,
+  edit: t.value.save,
+  schedule: t.value.save,
+  subscribe: t.value.add,
+  import: t.value.importLinks,
+  removeRule: t.value.remove,
+  provider: t.value.done,
+  dns: t.value.apply,
+  serviceNeed: t.value.serviceGo,
+  serviceSetup: setupLabel.value,
+  serviceDelete: t.value.serviceRemove,
+  quitApp: t.value.quitApp,
+  settingsImport: t.value.apply,
+  settingsExport: t.value.save,
+  mode: t.value.apply,
+  reload: t.value.restart,
+}))
 let checking = false
+let stopTray: (() => void) | undefined
 onMounted(async () => {
+  stopTray = frame?.EventsOn?.('tray-change', (error) => {
+    if (error) notify({ error }, true)
+    void refreshStatus()
+  })
+  window.addEventListener('keydown', shortcut)
   try {
+    await api?.SetLanguage(language.value)
+    prefs.value = await api?.Preferences()
     await load()
-    log('Интерфейс запущен')
+    log('started')
   } catch (e) {
-    notify(String(e), true)
+    notify(errorMessage(e), true)
   }
-  tick = window.setInterval(async () => {
-    if (checking || busy.value || !api) return
-    checking = true
-    try {
-      const next = await api.Status()
-      if (!busy.value && next !== state.value) {
-        state.value = next
-        log(
-          next === 'offline'
-            ? 'Связь с клиентом потеряна'
-            : next === 'connected'
-              ? 'Подключено'
-              : 'Отключено',
-        )
-      }
-    } catch {
-      state.value = 'offline'
-    } finally {
-      checking = false
+  let idleTicks = 0
+  tick = window.setInterval(() => {
+    if (waiting.value || ++idleTicks >= 8) {
+      idleTicks = 0
+      void refreshStatus()
     }
-  }, 4000)
+  }, 500)
 })
+async function refreshStatus() {
+  if (checking || busy.value || !api) return
+  checking = true
+  try {
+    if (waiting.value) phase.value = (await api.WaitPhase?.()) ?? ''
+    const next = await api.Status()
+    if (next !== 'waiting') phase.value = ''
+    if (service.value && !busy.value) service.value = (await api.NetworkService?.()) ?? ''
+    if (!busy.value && next !== state.value) {
+      state.value = next
+      powerError.value = undefined
+      log(
+        next === 'waiting'
+          ? 'waiting'
+          : next === 'offline'
+            ? 'lost'
+            : next === 'connected'
+              ? 'connected'
+              : 'disconnected',
+      )
+    }
+    if (!busy.value && revision.value !== (await api.Revision())) {
+      const previous = revision.value
+      const data = await api.Load()
+      if (!busy.value && previous === revision.value) {
+        updateCatalog(data)
+        const wasMode = mode.value
+        mode.value = data.Mode
+        if (dialog.value === 'mode' && nextMode.value === wasMode) nextMode.value = data.Mode
+      }
+    }
+  } catch {
+    state.value = 'offline'
+  } finally {
+    checking = false
+  }
+}
 onUnmounted(() => {
+  stopTray?.()
+  window.removeEventListener('keydown', shortcut)
+  stopChecks()
   clearInterval(tick)
   clearTimeout(hide)
 })
@@ -374,13 +1064,16 @@ onUnmounted(() => {
             v-for="(icon, i) in [Sun, Moon]"
             :key="i"
             :class="{ selected: dark === !!i }"
-            :aria-label="i ? 'Тёмная тема' : 'Светлая тема'"
+            :aria-label="i ? t.darkTheme : t.lightTheme"
             @click="theme(!!i)"
           >
             <component :is="icon" :size="17" />
           </button>
         </div>
-        <small>v0.3.0</small>
+        <small class="edition"
+          ><span>{{ edition }}</span
+          >v0.18.0</small
+        >
       </div>
     </aside>
     <main>
@@ -388,9 +1081,7 @@ onUnmounted(() => {
         <h1>{{ nav[page].name }}</h1>
         <button
           class="icon push"
-          :data-tip="
-            connected ? 'Reload · Перезапустить подключение' : 'Reload · Перечитать правила и подключения'
-          "
+          :data-tip="connected ? t.reloadActive : t.reloadIdle"
           aria-label="Reload"
           @click="reload"
           :disabled="busy"
@@ -398,53 +1089,107 @@ onUnmounted(() => {
           <LoaderCircle v-if="busy" class="spin" :size="18" /><ListRestart v-else :size="21" />
         </button>
         <i></i>
-        <button class="icon" aria-label="Свернуть" @click="frame?.WindowMinimise()">
+        <button class="icon" :aria-label="t.minimize" @click="frame?.WindowMinimise()">
           <Minus :size="17" />
         </button>
-        <button class="icon" aria-label="Развернуть" @click="frame?.WindowToggleMaximise()">
+        <button class="icon" :aria-label="t.maximize" @click="frame?.WindowToggleMaximise()">
           <Square :size="13" />
         </button>
-        <button class="icon quit" aria-label="Закрыть" @click="frame?.Quit()"><X :size="18" /></button>
+        <button class="icon quit" :aria-label="t.close" @click="frame?.Quit()">
+          <X :size="18" />
+        </button>
       </header>
       <section class="overview" v-show="page === 0">
-        <div class="hero">
+        <div
+          class="hero"
+          :class="{ active: connected, global: connected && globalMode, pending: powering || waiting }"
+        >
+          <svg class="waves" viewBox="0 0 1000 240" preserveAspectRatio="none" aria-hidden="true">
+            <g v-for="side in [0, 1]" :key="side" :transform="side ? 'translate(1000 0) scale(-1 1)' : ''">
+              <path v-for="i in 19" :key="i" :d="wave(i, side)" :opacity="0.13 + (i % 5) * 0.045" />
+              <path
+                v-for="i in [4, 10, 16]"
+                :key="'light' + i"
+                class="beam"
+                pathLength="100"
+                :d="wave(i, side)"
+                :style="{ animationDelay: -(i + side * 3) * 0.32 + 's' }"
+              />
+            </g>
+          </svg>
           <button
             class="power"
             :class="{ online: connected }"
-            :aria-label="connected ? 'Отключиться' : 'Подключиться'"
+            :aria-label="waiting ? t.cancelConnect : connected ? t.disconnect : t.connect"
             @click="power"
-            :disabled="busy || !ready || (!chosen && !connected)"
+            :disabled="busy || !ready || (!chosen && !connected && !waiting)"
           >
-            <LoaderCircle v-if="busy" class="spin" /><Power v-else />
+            <LoaderCircle v-if="powering || waiting" class="spin" /><Power v-else />
           </button>
-          <div>
-            <h2>{{ !ready ? 'Нет данных' : connected ? 'Подключено' : 'Отключено' }}</h2>
-            <p>
+          <div class="hero-status" aria-live="polite">
+            <h2>
               {{
                 !ready
-                  ? 'Повторите загрузку через Reload'
-                  : connected
-                    ? 'Трафик по правилам идёт через TUN'
-                    : !chosen
-                      ? 'Не выбрано подключение'
-                      : state === 'offline'
-                        ? 'Нет связи с сетевым клиентом'
-                        : 'Трафик идёт напрямую'
+                  ? t.noData
+                  : powering
+                    ? connected
+                      ? t.disconnecting
+                      : t.connecting
+                    : waiting
+                      ? t.waiting
+                      : connected
+                        ? t.connected
+                        : t.disconnected
+              }}
+            </h2>
+            <p v-if="powerError" class="bad">{{ messageText(powerError) }}</p>
+            <p v-else>
+              {{
+                !ready
+                  ? t.retry
+                  : waiting
+                    ? waitMessage
+                    : connected
+                      ? globalMode
+                        ? t.globalRouted
+                        : t.routed
+                      : !chosen
+                        ? t.notSelected
+                        : state === 'offline'
+                          ? service === 'missing'
+                            ? t.serviceMissing
+                            : t.offline
+                          : t.bypass
               }}
             </p>
           </div>
         </div>
         <div class="selectors">
           <button class="panel" @click="go(1)" :disabled="busy">
-            <span class="tile"><Cable /></span>
+            <span class="tile" v-if="!chosen"><Cable /></span>
+            <img v-else-if="country(chosen)" class="country-flag" :alt="''" :src="country(chosen)?.flag" />
+            <span class="tile" v-else><Globe2 /></span>
             <div class="cut">
-              <small>Подключение</small><b>{{ chosen?.Label || chosen?.Host || 'Выбрать подключение' }}</b>
+              <template v-if="chosen">
+                <b>{{ country(chosen)?.[language] ?? t.connection }}</b>
+                <small :data-tip="title(chosen)"
+                  >{{ title(chosen) }} · {{ protocol(chosen)
+                  }}{{ chosen.Issue === 'noFragment' ? ' · ' + t.noFragment : '' }}</small
+                >
+              </template>
+              <template v-else
+                ><small>{{ t.connection }}</small
+                ><b>{{ t.choose }}</b></template
+              >
             </div>
             <ChevronRight class="push" :size="19" />
           </button>
-          <button class="panel" @click="open('mode')" :disabled="busy">
-            <span class="tile mint"><Split /></span>
-            <div><small>Режим работы</small><b>Выборочный</b></div>
+          <button class="panel" data-routing @click="open('mode')" :disabled="busy || !ready">
+            <span class="tile mint"><Globe2 v-if="globalMode" /><Split v-else /></span>
+            <div>
+              <small>{{ t.mode }}</small
+              ><b>{{ t[mode] }}</b>
+            </div>
             <ChevronDown class="push" :size="19" />
           </button>
         </div>
@@ -452,8 +1197,8 @@ onUnmounted(() => {
           <Traffic :connected="connected" />
           <section class="panel summary">
             <div class="row">
-              <h3>Правила</h3>
-              <button class="icon push" aria-label="Все правила" @click="go(3)">
+              <h3>{{ t.rules }}</h3>
+              <button class="icon push" :aria-label="t.allRules" @click="go(3)">
                 <ArrowUpRight :size="19" />
               </button>
             </div>
@@ -467,81 +1212,312 @@ onUnmounted(() => {
         </div>
       </section>
       <section :key="page" class="view" v-if="page === 1 || page === 2">
-        <div class="row toolbar">
+        <div class="row toolbar" :class="{ connectionsBar: page === 1 }">
           <label class="search" v-if="page === 1"
-            ><Search :size="18" /><input
-              v-model="query"
-              placeholder="Поиск подключений"
-              aria-label="Поиск подключений"
+            ><Search :size="18" /><input v-model="query" :placeholder="t.searchShort" :aria-label="t.search"
           /></label>
-          <h3 v-else>Источники подключений</h3>
-          <button
-            class="primary push"
-            :disabled="!ready || busy"
-            @click="open(page === 1 ? 'import' : 'subscribe')"
-          >
-            <Plus :size="18" />{{ page === 1 ? 'Добавить подключение' : 'Добавить подписку' }}
-          </button>
-        </div>
-        <div class="scroll panel">
-          <div v-if="page === 1 ? !list.length : !sources.length" class="empty">
-            <span class="tile"><Cable v-if="page === 1" /><Layers3 v-else /></span>
-            <h3>{{ query ? 'Ничего не найдено' : page === 1 ? 'Нет подключений' : 'Нет подписок' }}</h3>
-            <p>
-              {{
-                query
-                  ? 'Измените запрос'
-                  : page === 1
-                    ? 'Импортируйте ссылку или добавьте подписку'
-                    : 'Добавьте HTTPS-ссылку на список подключений'
-              }}
-            </p>
-            <button class="link" v-if="page === 1 && !query" @click="go(2)">
-              К подпискам <ArrowRight :size="16" />
+          <h3 v-else>{{ t.sources }}</h3>
+          <template v-if="page === 1">
+            <button
+              class="icon"
+              data-sort
+              :aria-pressed="sorted"
+              :aria-label="sorted ? t.sortDefault : t.sortFast"
+              :data-tip="sorted ? t.sortDefault : t.sortFast"
+              @click="sorted = !sorted"
+            >
+              <ArrowDownWideNarrow :size="18" />
             </button>
-          </div>
-          <template v-else-if="page === 1">
-            <div class="item" v-for="s in list" :key="s.ID">
-              <span class="tile"><Globe2 :size="20" /></span>
-              <div class="cut">
-                <b>{{ s.Label || s.Host }}</b
-                ><small>{{ s.Scheme.toUpperCase() }} · {{ s.Host }}:{{ s.Port }} · {{ s.Source }}</small>
-              </div>
+            <div class="row test-controls">
+              <Choice
+                class="test-method"
+                :label="t.checkMode"
+                :options="testOptions"
+                :model-value="testMode"
+                :disabled="!!job"
+                @update:model-value="testMode = $event === 'tcp' ? 'tcp' : 'https'"
+              />
               <button
-                class="push"
-                :class="s.Selected ? 'link' : 'secondary'"
-                :disabled="busy || connected"
-                @click="catalog('select', s.Selected ? 'none' : s.ID)"
-                :data-tip="s.Selected ? 'Снять выбор' : 'Использовать подключение'"
+                type="button"
+                class="secondary"
+                data-check
+                :disabled="busy || (job ? job.stop : !list.some(canMeasure))"
+                :data-tip="job ? t.cancelChecks : testMode === 'https' ? t.checkVisible : t.checkVisibleTCP"
+                :aria-label="job ? t.cancelChecks : t.checkAll"
+                @click="job ? stopChecks() : measure(list)"
               >
-                <Check v-if="s.Selected" :size="16" />{{ s.Selected ? 'Выбрано' : 'Выбрать' }}
-              </button>
-              <button
-                v-if="!s.Subscription"
-                class="icon"
-                data-tip="Удалить источник"
-                aria-label="Удалить источник"
-                :disabled="busy"
-                @click="open('remove', s.Source)"
-              >
-                <Trash2 :size="17" />
+                <template v-if="job"><SquareStop :size="16" />{{ job.done }} / {{ job.total }}</template>
+                <template v-else><Timer :size="16" />{{ t.checkAll }}</template>
               </button>
             </div>
           </template>
-          <template v-else>
-            <div v-for="s in sources" :key="s" class="item">
+          <button
+            class="icon push"
+            data-paste
+            :aria-label="t.paste"
+            :data-tip="t.paste"
+            :disabled="!ready || busy"
+            @click="paste"
+          >
+            <ClipboardPaste :size="19" />
+          </button>
+          <button
+            class="primary"
+            :disabled="!ready || busy"
+            @click="open(page === 1 ? 'import' : 'subscribe')"
+          >
+            <Plus :size="18" />{{ page === 1 ? t.addConnection : t.addSubscription }}
+          </button>
+        </div>
+        <div class="row group-tools" v-if="page === 1">
+          <Choice
+            class="group-choice"
+            :label="t.groupFilter"
+            :options="filterOptions"
+            :model-value="filter"
+            :disabled="busy"
+            @update:model-value="filter = String($event)"
+          />
+          <button class="secondary" data-group-create :disabled="busy" @click="open('group')">
+            <FolderPlus :size="17" />{{ t.createGroup }}
+          </button>
+          <template v-if="currentGroup">
+            <button
+              class="link push cut"
+              data-last
+              v-if="remembered"
+              :disabled="busy || waiting"
+              @click="selectConnection(remembered)"
+            >
+              <span class="cut">{{ t.lastGroup.replace('{name}', title(remembered)) }}</span>
+            </button>
+          </template>
+        </div>
+        <div class="scroll" :class="page === 1 && folders.length && sections.length ? 'group-list' : 'panel'">
+          <div v-if="page === 1 ? !sections.length : !sources.length" class="empty">
+            <span class="tile"><Cable v-if="page === 1" /><Layers3 v-else /></span>
+            <h3>
+              {{
+                query
+                  ? t.noResults
+                  : page === 1 && filter !== 'all'
+                    ? t.emptyGroup
+                    : page === 1
+                      ? t.noConnections
+                      : t.noSubscriptions
+              }}
+            </h3>
+            <p>
+              {{
+                query
+                  ? t.changeSearch
+                  : page === 1 && filter !== 'all'
+                    ? t.emptyGroupHint
+                    : page === 1
+                      ? t.importHint
+                      : t.subscribeHint
+              }}
+            </p>
+            <button class="link" v-if="page === 1 && !query && filter === 'all'" @click="go(2)">
+              {{ t.toSubscriptions }}<ArrowRight :size="16" />
+            </button>
+          </div>
+          <template v-else-if="page === 1">
+            <div
+              v-for="section in sections"
+              :key="section.ID"
+              :class="{ 'connection-group': folders.length, 'group-expanded': section.expanded }"
+            >
+              <div class="row group-heading" v-if="folders.length">
+                <button
+                  class="fold"
+                  :aria-expanded="section.expanded"
+                  :data-fold="section.ID"
+                  :disabled="!!query"
+                  @click="fold(section.ID)"
+                >
+                  <ChevronRight :size="17" /><span class="cut">{{ section.Name }}</span
+                  ><small>{{ section.rows.length }}</small>
+                </button>
+                <template v-if="section.ID">
+                  <button
+                    class="icon"
+                    data-rename-group
+                    :aria-label="t.renameGroup"
+                    :data-tip="t.renameGroup"
+                    :disabled="busy"
+                    @click="open('group', section.Name, section.ID)"
+                  >
+                    <Pencil :size="16" />
+                  </button>
+                  <button
+                    class="icon"
+                    data-remove-group
+                    :aria-label="t.deleteGroup"
+                    :data-tip="t.deleteGroup"
+                    :disabled="busy"
+                    @click="open('deleteGroup', section.Name, section.ID)"
+                  >
+                    <Trash2 :size="16" />
+                  </button>
+                </template>
+              </div>
+              <Transition name="expand"
+                ><div v-if="section.expanded" class="expand-grid">
+                  <div class="expand-content">
+                    <div class="item server" v-for="s in section.rows" :key="s.ID" :data-entry="s.ID">
+                      <img
+                        v-if="country(s)"
+                        class="country-flag"
+                        alt=""
+                        :src="country(s)?.flag"
+                        :data-country="country(s)?.code"
+                        :data-tip="
+                          !leadingFlag(s.Label) && exitCountry(exits[s.ID]) ? t.countryExit : t.countryLabel
+                        "
+                      />
+                      <span v-else class="tile" data-unknown><Globe2 :size="20" /></span>
+                      <div class="cut">
+                        <b :data-tip="title(s)">{{ title(s) }}</b>
+                        <small
+                          ><template v-if="country(s)"
+                            ><span>{{ country(s)?.[language] }}</span> · </template
+                          >{{ protocol(s) }} · {{ s.Source }}</small
+                        >
+                        <small
+                          class="profile-issue"
+                          :class="{ compatible: s.Issue === 'noFragment' }"
+                          v-if="s.Unsupported || s.Issue === 'noFragment'"
+                          :data-tip="issue(s)"
+                          >{{ issue(s) }}</small
+                        >
+                        <Transition name="expand"
+                          ><div v-if="shownAddress === s.ID" class="expand-grid">
+                            <div class="expand-content">
+                              <small class="endpoint">{{ address(s) }}</small>
+                            </div>
+                          </div></Transition
+                        >
+                      </div>
+                      <template v-if="!s.Unsupported"
+                        ><button
+                          class="icon"
+                          data-address
+                          :aria-pressed="shownAddress === s.ID"
+                          :aria-label="shownAddress === s.ID ? t.hideAddress : t.showAddress"
+                          :data-tip="shownAddress === s.ID ? t.hideAddress : t.showAddress"
+                          @click="shownAddress = shownAddress === s.ID ? '' : s.ID"
+                        >
+                          <EyeOff v-if="shownAddress === s.ID" :size="17" /><Eye v-else :size="17" />
+                        </button>
+                        <button
+                          class="timing"
+                          :data-tip="testMode === 'https' ? t.proxyCheck : t.latency"
+                          :aria-label="
+                            testMode === 'https' ? t.proxyCheck : canMeasure(s) ? t.latency : t.noTCP
+                          "
+                          :disabled="busy || !!job || !canMeasure(s)"
+                          @click="measure([s])"
+                        >
+                          <LoaderCircle v-if="pending.includes(s.ID)" class="spin" :size="16" />
+                          <span v-else-if="!canMeasure(s)">—</span
+                          ><template v-else-if="timings[s.ID]">{{
+                            timings[s.ID] < 0 ? t.latencyFail : timings[s.ID] + ' ' + t.ms
+                          }}</template>
+                          <Timer v-else :size="17" />
+                        </button>
+                        <button
+                          class="icon"
+                          data-edit
+                          :aria-label="t.editConnection"
+                          :data-tip="t.editConnection"
+                          :disabled="busy || !!job || (waiting && s.Selected)"
+                          @click="editConnection(s)"
+                        >
+                          <Pencil :size="17" />
+                        </button> </template
+                      ><button
+                        v-if="folders.length || s.Moved"
+                        class="icon"
+                        data-move
+                        :aria-label="t.groupMove"
+                        :data-tip="t.groupMove"
+                        :disabled="busy"
+                        @click="open('move', s.ID)"
+                      >
+                        <Folder :size="17" />
+                      </button>
+                      <span v-if="s.Unsupported" :data-tip="issue(s)"
+                        ><button disabled data-select class="secondary unsupported">
+                          {{ t.unsupported }}
+                        </button></span
+                      ><button
+                        v-else
+                        class="push"
+                        data-select
+                        :class="s.Selected ? 'link' : 'secondary'"
+                        :disabled="busy || waiting || (connected && s.Selected)"
+                        @click="selectConnection(s)"
+                        :data-tip="connected ? t.switchHint : s.Selected ? t.deselect : t.use"
+                      >
+                        <Check v-if="s.Selected" :size="16" />{{
+                          s.Selected ? t.selected : connected ? t.switchNow : t.select
+                        }}
+                      </button>
+                      <button
+                        v-if="!s.Subscription"
+                        class="icon"
+                        :data-tip="t.removeSource"
+                        :aria-label="t.removeSource"
+                        :disabled="busy"
+                        @click="open('remove', s.Source)"
+                      >
+                        <Trash2 :size="17" />
+                      </button>
+                    </div>
+                  </div></div
+              ></Transition></div></template
+          ><template v-else
+            ><div v-for="s in sources" :key="s" class="item subscription-row">
               <span class="tile mint"><Layers3 :size="20" /></span>
               <div class="cut">
                 <b>{{ s }}</b
-                ><small>Подключений в подписке · {{ count(s) }}</small>
+                ><small
+                  >{{ t.sourceCount }} {{ count(s) }} · {{ frequency(s) }} ·
+                  {{
+                    folder(catalogRows.find((e) => e.Source === s)?.SourceGroup || '')?.Name || t.noGroup
+                  }}</small
+                >
+                <SubscriptionUsage v-if="schedule(s)" :plan="schedule(s)!" />
+                <small v-if="schedule(s)?.RetryAfter && (schedule(s)?.Follow || schedule(s)?.Hours)">{{
+                  scheduleError(s)
+                }}</small>
               </div>
-              <button class="secondary push" :disabled="busy" @click="catalog('refresh', s)">
-                <RefreshCw :size="16" />Обновить
+              <button
+                class="icon push"
+                :data-tip="t.editSchedule"
+                :aria-label="t.editSchedule"
+                data-schedule
+                :disabled="busy"
+                @click="open('schedule', s)"
+              >
+                <Pencil :size="17" />
+              </button>
+              <button
+                class="secondary"
+                data-refresh
+                :aria-busy="refreshing === s"
+                :disabled="busy"
+                @click="refreshSource(s)"
+              >
+                <RefreshCw :class="{ spin: refreshing === s }" :size="16" />{{
+                  refreshing === s ? t.refreshing : t.refresh
+                }}
               </button>
               <button
                 class="icon"
-                data-tip="Удалить источник"
-                aria-label="Удалить источник"
+                :data-tip="t.removeSource"
+                :aria-label="t.removeSource"
                 :disabled="busy"
                 @click="open('remove', s)"
               >
@@ -550,31 +1526,30 @@ onUnmounted(() => {
             </div>
           </template>
         </div>
-        <small v-if="page === 1 && connected"
-          >Чтобы выбрать другое подключение, отключитесь на экране обзора.</small
-        >
+        <small v-if="page === 2 && sources.length">{{ t.scheduleIdle }}</small>
+        <small v-if="page === 1 && (connected || waiting)">{{ t.switchHint }}</small>
       </section>
       <section class="view rules" v-if="page === 3">
         <div class="row toolbar">
           <div>
-            <h3>Порядок применения</h3>
-            <small>Сверху вниз до первого совпадения. Остальной трафик идёт напрямую.</small>
+            <h3>{{ t.order }}</h3>
+            <small>{{ globalMode ? t.rulesInactive : t.orderHint }}</small>
           </div>
           <button class="primary push" :disabled="!ready || busy" @click="edit()">
-            <Plus :size="18" />Добавить правило
+            <Plus :size="18" />{{ t.addRule }}
           </button>
         </div>
         <div class="scroll panel">
-          <div v-if="!draft.length" class="empty">
+          <div v-if="!rules.length" class="empty">
             <span class="tile"><Split /></span>
-            <h3>Пока нет правил</h3>
-            <p>Объедините процессы, домены и IP в одном правиле. Достаточно совпадения любого условия.</p>
+            <h3>{{ t.noRules }}</h3>
+            <p>{{ t.combine }}</p>
           </div>
           <TransitionGroup name="reorder" tag="div">
-            <div class="item rule" v-for="(r, i) in draft" :key="keyFor(r)">
+            <div class="item rule" v-for="(r, i) in rules" :key="keyFor(r)">
               <span class="position">{{ i + 1 }}</span>
               <button class="ruleName" @click="edit(i)" :disabled="busy">
-                <b class="cut">{{ r.name || 'Правило ' + (i + 1) }}</b>
+                <b class="cut">{{ r.name || t.rule + (i + 1) }}</b>
                 <span class="filters">
                   <template v-for="g in groups" :key="g.key">
                     <small v-if="r[g.key].length" :data-tip="r[g.key].slice(0, 8).join(' · ')"
@@ -591,17 +1566,17 @@ onUnmounted(() => {
                   v-for="d in [-1, 1]"
                   :key="d"
                   class="icon"
-                  :disabled="busy || !draft[i + d]"
-                  :data-tip="d === -1 ? 'Выше' : 'Ниже'"
-                  :aria-label="d === -1 ? 'Выше' : 'Ниже'"
+                  :disabled="busy || !rules[i + d]"
+                  :data-tip="d === -1 ? t.up : t.down"
+                  :aria-label="d === -1 ? t.up : t.down"
                   @click="move(i, d)"
                 >
                   <component :is="d === -1 ? ArrowUp : ArrowDown" :size="16" />
                 </button>
                 <button
                   class="icon"
-                  data-tip="Изменить"
-                  aria-label="Изменить"
+                  :data-tip="t.edit"
+                  :aria-label="t.edit"
                   :disabled="busy"
                   @click="edit(i)"
                 >
@@ -609,10 +1584,10 @@ onUnmounted(() => {
                 </button>
                 <button
                   class="icon"
-                  data-tip="Удалить"
-                  aria-label="Удалить"
+                  :data-tip="t.remove"
+                  :aria-label="t.remove"
                   :disabled="busy"
-                  @click="draft.splice(i, 1)"
+                  @click="confirmRemoval(i)"
                 >
                   <Trash2 :size="16" />
                 </button>
@@ -620,97 +1595,188 @@ onUnmounted(() => {
             </div>
           </TransitionGroup>
         </div>
-        <div v-if="fullDraft" class="explain">
-          <Info :size="16" />Поиск по строке включает проверку всех системных DNS-запросов. Только
-          совпадения получают FakeIP.
-        </div>
-        <div class="row actions">
-          <Info :size="18" /><small>При применении правил активные соединения TUN прервутся.</small>
-          <button class="secondary push" :disabled="!dirty || busy" @click="reset">Отменить</button>
-          <button
-            class="primary"
-            :disabled="!dirty || busy"
-            @click="connected ? open('save') : submitSave()"
-          >
-            Сохранить
-          </button>
-        </div>
+        <small data-rule-notice>{{ globalMode ? t.interruptSelective : t.interrupt }}</small>
       </section>
 
       <section class="view" v-if="page === 4">
         <div class="row">
-          <h3>События с момента запуска окна</h3>
-          <button class="secondary push" @click="logs = []">Очистить</button>
+          <h3>{{ t.since }}</h3>
+          <button class="secondary push" @click="logs = []">
+            {{ t.clear }}
+          </button>
         </div>
         <div class="scroll panel">
-          <div v-if="!logs.length" class="empty"><ScrollText />Журнал пуст</div>
+          <div v-if="!logs.length" class="empty"><ScrollText />{{ t.emptyLog }}</div>
           <div v-for="(l, i) in logs" :key="i" class="item">
-            <small>{{ l.time }}</small
+            <small>{{ l.time.toLocaleTimeString(language) }}</small
             ><AlertTriangle v-if="l.bad" class="bad" :size="17" /><CheckCircle2
               v-else
               class="ok"
               :size="17"
-            />{{ l.text }}
+            />{{ messageText(l.message) }}
           </div>
         </div>
       </section>
-      <section class="view" v-if="page === 5">
+      <SiteTests v-show="page === 5" :session="[state, mode, chosen?.ID, revision].join('|')" />
+      <section class="view scroll preferences" v-if="page === 6">
         <div class="panel">
           <div class="item">
-            <Sun /><b>Тема оформления</b>
+            <Sun /><b>{{ t.theme }}</b>
             <div class="tabs push">
-              <button :class="{ selected: !dark }" @click="theme(false)">Светлая</button
-              ><button :class="{ selected: dark }" @click="theme(true)">Тёмная</button>
+              <button :class="{ selected: !dark }" @click="theme(false)">
+                {{ t.light }}</button
+              ><button :class="{ selected: dark }" @click="theme(true)">
+                {{ t.dark }}
+              </button>
             </div>
           </div>
           <div class="item">
+            <Languages /><b>{{ t.language }}</b>
+            <div class="tabs push">
+              <button
+                lang="ru"
+                :aria-pressed="language === 'ru'"
+                :class="{ selected: language === 'ru' }"
+                @click="chooseLanguage('ru')"
+              >
+                Русский
+              </button>
+              <button
+                lang="en"
+                :aria-pressed="language === 'en'"
+                :class="{ selected: language === 'en' }"
+                @click="chooseLanguage('en')"
+              >
+                English
+              </button>
+            </div>
+          </div>
+          <button
+            type="button"
+            class="item dns-open"
+            data-dns
+            :disabled="!ready || busy"
+            @click="open('dns')"
+          >
+            <Globe2 />
+            <div>
+              <b>DNS</b><small>{{ t.dnsHint }}</small>
+            </div>
+            <b class="push"
+              >{{ dns.provider ? providerName(dns) + ' · ' : '' }}{{ protocols[dns.protocol] }}</b
+            >
+            <ChevronRight :size="18" />
+          </button>
+          <div v-for="option in options" :key="option.key" class="item">
+            <component :is="option.icon" />
+            <div>
+              <b>{{ t[option.key] }}</b
+              ><small>{{ t[`${option.key}Hint` as const] }}</small>
+            </div>
+            <button
+              class="pref-switch push"
+              role="switch"
+              :data-setting="option.key"
+              :aria-label="t[option.key]"
+              :aria-checked="prefs?.[option.key] ?? false"
+              :disabled="!prefs || savingPref"
+              @click="togglePref(option.key)"
+            ></button>
+          </div>
+          <div class="item">
+            <SlidersHorizontal />
+            <div>
+              <b>{{ t.transfer }}</b
+              ><small>{{ t.transferHint }}</small>
+            </div>
+            <div class="row push transfer-actions">
+              <button
+                class="secondary"
+                data-settings-export
+                :disabled="!ready || busy || savingPref"
+                @click="open('settingsExport')"
+              >
+                <FileDown :size="16" />{{ t.exportAction }}
+              </button>
+              <button
+                class="secondary"
+                data-settings-import
+                :disabled="!ready || busy || savingPref"
+                @click="openSettings"
+              >
+                <FileUp :size="16" />{{ t.importAction }}
+              </button>
+            </div>
+          </div>
+          <div v-if="service" class="item" ref="serviceRow" data-service>
             <Network />
             <div>
-              <b>Сетевой клиент</b><small>Управление Selective TUN доступно в лабораторной VM.</small>
+              <b>{{ t.serviceName }}</b
+              ><small>{{ serviceText }}</small>
             </div>
-            <b class="push">{{ state === 'offline' ? 'Недоступен' : connected ? 'Подключён' : 'Готов' }}</b>
+            <button
+              v-if="service !== 'conflict'"
+              type="button"
+              class="secondary push"
+              data-setup
+              :disabled="busy || waiting || connected"
+              @click="open(service === 'installed' ? 'serviceDelete' : 'serviceSetup')"
+            >
+              <PackagePlus v-if="service !== 'installed'" :size="17" /><PackageMinus v-else :size="17" />{{
+                service === 'installed' ? t.serviceRemove : setupLabel
+              }}
+            </button>
+          </div>
+          <div class="item" v-else>
+            <Network />
+            <div>
+              <b>{{ t.client }}</b
+              ><small>{{ edition === 'Lab' ? t.labOnly : t.installedHint }}</small>
+            </div>
+            <b class="push">{{
+              waiting ? t.waiting : state === 'offline' ? t.notAvailable : connected ? t.online : t.ready
+            }}</b>
           </div>
           <div class="item">
             <ShieldCheck />
             <div>
-              <b>Локальное хранение</b
-              ><small
-                >Каталог защищён Windows DPAPI. Правила хранятся отдельно в %LOCALAPPDATA%\zakopW.</small
-              >
+              <b>{{ t.localStorage }}</b
+              ><small>{{ service ? t.storagePortable : t.storageHint }}</small>
             </div>
           </div>
         </div>
+        <button class="exit-link" data-exit :disabled="busy" @click="open('quitApp')">
+          <LogOut :size="16" />{{ t.quitApp }}
+        </button>
       </section>
     </main>
     <dialog :class="{ editor: dialog === 'rule' }" ref="box" @cancel.prevent="!busy && close()">
-      <form @submit.prevent="submit">
+      <form v-smooth-dialog @submit.prevent="submit">
         <div class="row">
           <h3>
-            {{ dialog === 'rule' ? (index < 0 ? 'Новое правило' : 'Изменить правило') : titles[dialog] }}
+            {{ dialog === 'rule' ? (index < 0 ? t.newRule : t.editRule) : titles[dialog] }}
           </h3>
-          <button
-            class="icon push"
-            type="button"
-            aria-label="Закрыть диалог"
-            :disabled="busy"
-            @click="close"
-          >
+          <button class="icon push" type="button" :aria-label="t.closeDialog" :disabled="busy" @click="close">
             <X :size="19" />
           </button>
         </div>
-        <template v-if="dialog === 'import' || dialog === 'subscribe'">
+        <template v-if="['import', 'subscribe', 'schedule'].includes(dialog)">
           <label
-            >Имя источника<input
+            >{{ dialog === 'import' ? t.sourceName : t.subscriptionName
+            }}<input
               v-model.trim="name"
+              data-source-name
               required
               maxlength="64"
-              pattern="[a-zA-Z0-9_\-]+"
+              :pattern="dialog === 'import' ? '[a-zA-Z0-9_\\-]+' : undefined"
               placeholder="MyConnections"
               autocomplete="off"
           /></label>
-          <small>Латиница, цифры, дефис или подчёркивание</small>
+          <small v-if="dialog === 'import'">{{ t.sourceHint }}</small>
+        </template>
+        <template v-if="dialog === 'import' || dialog === 'subscribe'">
           <label
-            >{{ dialog === 'import' ? 'Ссылки на подключения или Base64' : 'Ссылка на подписку' }}
+            >{{ dialog === 'import' ? t.links : t.subscriptionURL }}
             <textarea
               v-model="input"
               :class="{ secret: !visible }"
@@ -718,30 +1784,131 @@ onUnmounted(() => {
               autocomplete="off"
               spellcheck="false"
               required
-              :placeholder="dialog === 'import' ? 'Одна ссылка на строку' : 'https://…'"
+              :placeholder="dialog === 'import' ? t.onePerLine : 'https://…'"
             ></textarea>
           </label>
           <button class="link" type="button" @click="visible = !visible">
-            <component :is="visible ? EyeOff : Eye" :size="16" />{{ visible ? 'Скрыть' : 'Показать' }}
+            <component :is="visible ? EyeOff : Eye" :size="16" />{{ visible ? t.hide : t.show }}
           </button>
+        </template>
+        <div v-if="['import', 'subscribe', 'schedule', 'move'].includes(dialog)" class="group-destination">
+          <label v-if="dialog === 'subscribe'" class="row follow auto-group"
+            ><input type="checkbox" v-model="createSourceGroup" data-group-auto />{{ t.groupFromName }}</label
+          >
+          <b v-if="dialog === 'move'">{{ moveItem ? title(moveItem) : '' }}</b>
+          <small v-else>{{ t.group }}</small>
+          <Choice
+            class="group-choice"
+            :label="t.group"
+            :options="
+              dialog === 'move'
+                ? moveOptions
+                : dialog === 'subscribe' && createSourceGroup
+                  ? [{ value: '@subscription', label: name.trim() || t.subscriptionName }]
+                  : groupOptions
+            "
+            :model-value="dialog === 'subscribe' && createSourceGroup ? '@subscription' : destination"
+            :disabled="
+              busy || (dialog === 'subscribe' && createSourceGroup) || (!folders.length && dialog !== 'move')
+            "
+            @update:model-value="destination = String($event)"
+          />
+          <small
+            v-if="!createSourceGroup && folders.length && (dialog === 'subscribe' || dialog === 'schedule')"
+            >{{ t.groupHint }}</small
+          >
+        </div>
+        <template v-if="dialog === 'edit' && editing">
+          <small v-if="editing.Subscription" data-overwrite>{{ t.editOverwrite }}</small>
+          <label class="row follow"><input type="checkbox" v-model="replaceLink" />{{ t.replaceLink }}</label>
+          <label v-if="replaceLink"
+            >{{ t.replacement
+            }}<textarea
+              v-model="input"
+              class="secret"
+              rows="3"
+              maxlength="8192"
+              required
+              autocomplete="off"
+              spellcheck="false"
+            ></textarea>
+          </label>
+          <template v-else>
+            <label
+              >{{ t.editName }}<input v-model="editing.Label" required maxlength="512" autocomplete="off"
+            /></label>
+            <div class="edit-endpoint">
+              <label
+                >{{ t.editHost
+                }}<input
+                  data-host
+                  v-model.trim="editing.Host"
+                  required
+                  maxlength="253"
+                  spellcheck="false"
+                  autocomplete="off"
+              /></label>
+              <label
+                >{{ t.editPort
+                }}<input data-port type="number" v-model="editing.Port" min="1" max="65535" required
+              /></label>
+            </div>
+            <small>{{ t.editKeep }}</small>
+          </template>
+          <small v-if="editing.Selected && connected">{{ t.editActive }}</small>
+        </template>
+        <template v-else-if="dialog === 'group'"
+          ><label
+            >{{ t.groupName
+            }}<input
+              v-model.trim="name"
+              maxlength="64"
+              required
+              :placeholder="t.groupExample"
+              autocomplete="off" /></label
+        ></template>
+        <template v-else-if="dialog === 'deleteGroup'">
+          <p>{{ t.groupDeleteHint.replace('{name}', () => name) }}</p>
+          <label class="row follow"
+            ><input type="checkbox" v-model="deleteMembers" data-purge />{{ t.deleteMembers }}</label
+          >
+          <small>{{ deleteMembers ? t.purgeHint : t.keepMembers }}</small>
+          <span v-if="removalHint" class="remove-effect">{{ removalHint }}</span>
+        </template>
+        <template v-else-if="dialog === 'subscribe' || dialog === 'schedule'">
+          <label class="row follow"
+            ><input type="checkbox" v-model="follow" data-follow />{{ t.scheduleServer }}</label
+          >
+          <small v-if="follow">{{
+            schedule(originalSource)?.ServerHours
+              ? schedule(originalSource)?.ServerHours + ' ' + t.scheduleUnit
+              : schedule(originalSource)?.Updated
+                ? t.scheduleMissing
+                : t.schedulePending
+          }}</small>
+          <template v-else>
+            <label class="row fixed-hours"
+              >{{ t.scheduleHours
+              }}<input type="number" v-model="hours" min="1" max="8760" step="1" :placeholder="t.scheduleOff"
+            /></label>
+            <small>{{ t.scheduleManual }}</small>
+          </template>
+          <small>{{ t.scheduleIdle }}</small>
         </template>
         <template v-else-if="dialog === 'rule'">
           <div class="ruleTop">
-            <label
-              >Название<input v-model.trim="name" maxlength="96" placeholder="Например, Работа"
-            /></label>
+            <label>{{ t.name }}<input v-model.trim="name" maxlength="96" :placeholder="t.example" /></label>
             <div>
-              Действие<Choice
-                label="Действие"
+              {{ t.action
+              }}<Choice
+                :label="t.action"
                 :model-value="action"
                 @update:model-value="action = $event as Action"
                 :options="Object.values(actions)"
               />
             </div>
           </div>
-          <div class="explain">
-            <Info :size="16" />Любое совпадение (ИЛИ) · Вставляйте списки по одному значению на строку
-          </div>
+          <div class="explain"><Info :size="16" />{{ t.orHint }}</div>
           <div v-for="g in groups" :key="g.key" class="ruleField">
             <label :for="g.key"><component :is="g.icon" :size="17" />{{ g.name }}</label>
             <textarea
@@ -756,60 +1923,285 @@ onUnmounted(() => {
               v-if="g.key === 'processes'"
               type="button"
               class="icon"
-              aria-label="Выбрать EXE"
-              data-tip="Выбрать EXE по полному пути"
+              :aria-label="t.pickExe"
+              :data-tip="t.pickPath"
               @click="browse"
             >
               <FolderOpen :size="18" />
             </button>
             <small>{{ g.hint }}</small>
-            <small v-if="g.key === 'domains' && fullDNS" class="scopeNotice"
-              >Для поиска по строке DNS Manager проверяет все системные DNS-запросы при подключении.</small
-            >
+            <small v-if="g.key === 'domains' && fullDNS" class="scopeNotice">{{ t.scope }}</small>
           </div>
+        </template>
+        <template v-else-if="dialog === 'provider'">
+          <div class="dns-fields">
+            <label
+              >{{ t.dnsName
+              }}<input
+                required
+                v-model.trim="provider.name"
+                maxlength="48"
+                data-dns-name
+                autocomplete="off"
+                :placeholder="t.dnsExample"
+            /></label>
+            <label
+              >{{ t.dnsAddress }} · {{ protocols[provider.protocol] }}
+              <input
+                required
+                data-dns-address
+                v-model.trim="provider.address"
+                :placeholder="
+                  provider.protocol === 'https'
+                    ? 'https://dns.example.org/dns-query'
+                    : provider.protocol === 'tls'
+                      ? 'dns.example.org:853'
+                      : '10.0.0.53:53'
+                "
+                maxlength="2048"
+                spellcheck="false"
+                autocomplete="off"
+              />
+            </label>
+            <template v-if="provider.protocol === 'https' || provider.protocol === 'tls'">
+              <label
+                >{{ t.dnsPin
+                }}<input
+                  data-dns-ip
+                  v-model.trim="provider.ip"
+                  maxlength="45"
+                  placeholder="IPv4 / IPv6"
+                  spellcheck="false"
+                  autocomplete="off"
+              /></label>
+              <small>{{ t.dnsPinHint }}</small>
+            </template>
+            <small v-else>{{ t.dnsAddressHint }}</small>
+            <small>{{ t.dnsSavedHint }}</small>
+            <button
+              type="button"
+              class="dns-remove bad"
+              data-dns-delete
+              :disabled="busy"
+              v-if="editingDNS"
+              @click="removeProvider"
+            >
+              <Trash2 :size="16" />{{ t.dnsRemove }}
+            </button>
+          </div>
+        </template>
+        <template v-else-if="dialog === 'dns'">
+          <div class="dns-fields">
+            <div>
+              <b>{{ t.dnsTransport }}</b>
+              <div class="tabs" role="group" :aria-label="t.dnsTransport">
+                <button
+                  v-for="(label, id) in protocols"
+                  type="button"
+                  :key="id"
+                  :data-protocol="id"
+                  :disabled="busy"
+                  :class="{ selected: nextDNS.protocol === id }"
+                  :aria-pressed="nextDNS.protocol === id"
+                  @click="nextDNS = selectTransport(nextDNS, id)"
+                >
+                  {{ label }}
+                </button>
+              </div>
+            </div>
+            <template v-if="nextDNS.provider">
+              <div>
+                <b>{{ t.dnsProvider }}</b>
+                <div class="row dns-providers" data-dns-primary>
+                  <Choice
+                    :label="t.dnsProvider"
+                    :disabled="busy"
+                    :options="providers(nextDNS)"
+                    :model-value="nextDNS.provider"
+                    @update:model-value="nextDNS = selectPrimary(nextDNS, String($event))"
+                  />
+                  <button
+                    type="button"
+                    class="icon"
+                    data-dns-edit
+                    :disabled="busy"
+                    v-if="selectedCustom"
+                    :aria-label="t.dnsEdit"
+                    :data-tip="t.dnsEdit"
+                    @click="providerEditor(true)"
+                  >
+                    <Pencil :size="18" />
+                  </button>
+                  <button
+                    type="button"
+                    class="icon"
+                    data-dns-add
+                    :disabled="busy"
+                    :aria-label="t.dnsAdd"
+                    :data-tip="t.dnsAdd"
+                    @click="providerEditor()"
+                  >
+                    <Plus :size="20" />
+                  </button>
+                </div>
+              </div>
+              <div>
+                <b>{{ t.dnsPath }}</b>
+                <div class="tabs" role="group" :aria-label="t.dnsPath">
+                  <button
+                    v-for="(label, id) in paths"
+                    type="button"
+                    :key="id"
+                    :data-path="id"
+                    :disabled="busy"
+                    :class="{ selected: nextDNS.route === id }"
+                    :aria-pressed="nextDNS.route === id"
+                    @click="nextDNS.route = id"
+                  >
+                    {{ label }}
+                  </button>
+                </div>
+              </div>
+              <div class="row">
+                <div>
+                  <b>{{ t.dnsBackup }}</b>
+                </div>
+                <button
+                  type="button"
+                  data-fallback
+                  role="switch"
+                  class="pref-switch push"
+                  :aria-label="t.dnsBackup"
+                  :disabled="busy"
+                  :aria-checked="nextDNS.fallback"
+                  @click="toggleFallback"
+                ></button>
+              </div>
+              <Choice
+                v-if="nextDNS.fallback"
+                data-dns-reserve
+                class="dns-reserve"
+                :disabled="busy"
+                :options="backups"
+                :label="t.dnsBackupSelect"
+                :model-value="reserve(nextDNS)"
+                @update:model-value="nextDNS.backup = String($event)"
+              />
+            </template>
+            <button
+              v-else
+              type="button"
+              class="secondary"
+              data-dns-add
+              @click="providerEditor()"
+              :disabled="busy"
+            >
+              <Plus :size="17" />{{ t.dnsAdd }} · DoH
+            </button>
+            <small v-if="!nextDNS.protocol">{{ t.dnsAutoHint }}</small>
+            <small v-else-if="nextDNS.protocol === 'system'">{{ t.dnsSystemHint }}</small>
+            <small v-else-if="nextDNS.route === 'direct'">{{ t.dnsDirectHint }}</small>
+            <small v-else>{{ t.dnsScope }}</small>
+          </div>
+          <p v-if="connected && dnsChanged">{{ t.reloadHint }}</p>
+        </template>
+        <p v-else-if="dialog === 'quitApp'">{{ t.quitInfo }}</p>
+        <template v-else-if="dialog === 'settingsExport'">
+          <p>{{ t.fileInfo }}</p>
+          <template v-if="dns.custom?.length">
+            <label class="row follow"
+              ><input type="checkbox" v-model="includeCustom" data-export-dns />{{ t.exportDNS }}</label
+            >
+            <small>{{ t.exportDNSHint }}</small>
+          </template>
+          <small v-else>{{ t.exportBuiltin }}</small>
+          <small>{{ t.fileWarning }}</small>
+        </template>
+        <template v-else-if="dialog === 'settingsImport' && preview">
+          <p>{{ t.replaceSettings }}</p>
+          <div class="settings-preview" data-preview>
+            <div class="row">
+              {{ t.rules }}<b>{{ preview.rules.length }}</b>
+            </div>
+            <div class="row">
+              {{ t.mode }}<b>{{ t[preview.mode] }}</b>
+            </div>
+            <div class="row">
+              DNS<b>{{
+                preview.dns
+                  ? [providerName(preview.dns), protocols[preview.dns.protocol]].filter(Boolean).join(' · ')
+                  : t.keepDNS
+              }}</b>
+            </div>
+            <div class="row">
+              {{ t.theme }}<b>{{ preview.dark ? t.dark : t.light }}</b>
+            </div>
+            <div class="row">
+              {{ t.language }}<b>{{ preview.language === 'ru' ? 'Русский' : 'English' }}</b>
+            </div>
+          </div>
+          <label class="row follow"
+            ><input type="checkbox" data-apply-prefs v-model="applyPrefs" />{{ t.applyPrefs }}</label
+          >
+          <div class="settings-preview" v-if="applyPrefs">
+            <div v-for="o in options" :key="o.key" class="row">
+              {{ t[o.key] }}<b>{{ preview.preferences[o.key] ? t.fileOn : t.fileOff }}</b>
+            </div>
+          </div>
+          <small v-if="connected">{{ t.reloadHint }}</small>
         </template>
         <template v-else-if="dialog === 'mode'">
-          <div class="mode">
-            <Split />
-            <div><b>Выборочный</b><small>Только трафик по правилам идёт через TUN.</small></div>
-            <Check class="push" />
-          </div>
-          <div class="mode muted">
-            <Globe2 />
-            <div><b>Глобальный</b><small>Пока недоступен в этом клиенте.</small></div>
-          </div>
+          <button
+            v-for="id in ['selective', 'global'] as const"
+            :key="id"
+            type="button"
+            class="mode"
+            :data-mode="id"
+            :aria-pressed="nextMode === id"
+            :disabled="busy"
+            @click="nextMode = id"
+          >
+            <Split v-if="id === 'selective'" /><Globe2 v-else />
+            <span>
+              <b>{{ t[id] }}</b>
+              <small>{{ id === 'selective' ? t.selectiveHint : t.globalHint }}</small>
+            </span>
+            <Check v-if="nextMode === id" class="push" />
+          </button>
+          <p v-if="connected && mode !== nextMode">{{ t.reloadHint }}</p>
         </template>
+        <p v-else-if="dialog === 'serviceNeed'">{{ service === 'missing' ? t.serviceNeed : serviceText }}</p>
+        <p v-else-if="dialog === 'serviceSetup'">{{ service === 'upgrade' ? t.serviceUpgradeInfo : t.serviceSetup }}</p>
+        <p v-else-if="dialog === 'serviceDelete'">{{ t.serviceDelete }}</p>
         <p v-else-if="dialog === 'offline'">
-          В этой сборке подключение доступно только внутри подготовленной VM с запущенным клиентом.
-          Подключения и правила можно настроить заранее.
+          {{ t.offlineHint }}
         </p>
         <p v-else-if="dialog === 'remove'">
-          Будет удалён источник «{{ name }}» и все его подключения ({{ count(name) }}). Предварительно
-          снимите выбор с активного подключения.
+          {{ t.removeHint.replace('{name}', name).replace('{count}', String(count(name))) }}
+          <span v-if="removalHint" class="remove-effect">{{ removalHint }}</span>
         </p>
-        <p v-else-if="dialog === 'discard'">Несохранённые изменения правил будут потеряны.</p>
-        <p v-else>
-          Активные соединения TUN прервутся. Приложениям может потребоваться повторное подключение.
+        <p v-else-if="dialog === 'removeRule'">{{ t.removeRuleHint.replace('{name}', () => name) }}</p>
+        <p v-else-if="dialog !== 'import' && dialog !== 'move'">
+          {{ t.reloadHint }}
         </p>
+        <small v-if="(dialog === 'rule' || dialog === 'removeRule') && connected && !globalMode">{{
+          t.interrupt
+        }}</small>
         <p v-if="problem" class="bad" role="alert">{{ problem }}</p>
         <div class="row end">
-          <button
-            v-if="dialog !== 'mode' && dialog !== 'offline'"
-            class="secondary"
-            type="button"
-            :disabled="busy"
-            @click="close"
-          >
-            Отмена
+          <button v-if="dialog !== 'offline'" class="secondary" type="button" :disabled="busy" @click="close">
+            {{ t.cancel }}
           </button>
           <button class="primary" :disabled="busy">
             <LoaderCircle v-if="busy" class="spin" :size="17" />{{
-              dialog === 'rule' ? (index < 0 ? 'Добавить' : 'Готово') : labels[dialog] || 'Понятно'
+              dialog === 'rule' ? t.done : labels[dialog] || t.ok
             }}
           </button>
         </div>
       </form>
     </dialog>
-    <button v-if="toast && !dialog" role="status" class="toast" @click="toast = ''">{{ toast }}</button>
+    <button v-if="toast && !dialog" role="status" class="toast" @click="toast = undefined">
+      {{ messageText(toast) }}
+    </button>
   </div>
 </template>

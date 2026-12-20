@@ -3,7 +3,7 @@ package policy
 import (
 	"fmt"
 	"net/netip"
-	"regexp"
+
 	"strings"
 )
 
@@ -92,6 +92,8 @@ func compileOrdered(c Config) (Plan, error) {
 		if len(r.Prefixes) > 0 {
 			check := c
 			check.Processes = nil
+			// Check the direct resolver only against the final capture union.
+			check.DNS = DNSSettings{}
 			check.Domains = nil
 			check.Prefixes = r.Prefixes
 			checked, e := Compile(check)
@@ -153,86 +155,4 @@ func appendCaptured(p netip.Prefix, bypass Prefixes, dst *[]string) bool {
 	}
 	*dst = append(*dst, p.String())
 	return len(*dst) <= 65536
-}
-
-func processPattern(s string) string {
-	if bare(s) {
-		return `(?i)(?:^|[\\/])` + regexp.QuoteMeta(s) + "$"
-	}
-	return "(?i)^" + regexp.QuoteMeta(s) + "$"
-}
-
-// Adjacent terminating clauses with the same action implement OR. Never put
-// process_path_regex and ip_cidr together in one default (AND) rule.
-func (p Plan) orderedCore(route Object, out []Object) []Object {
-	rows, _ := route["rules"].([]Object)
-	direct, resolve, blockProcess := false, false, false
-	for i, r := range p.Rules {
-		emit := func(row Object) {
-			switch r.Action {
-			case "proxy":
-				row["action"] = "route"
-				row["outbound"] = "upstream"
-			case "block":
-				row["action"] = "reject"
-			case "direct":
-				row["action"] = "route"
-				row["outbound"] = "bypass"
-				direct = true
-			}
-			rows = append(rows, row)
-		}
-		if len(r.Processes) > 0 {
-			blockProcess = blockProcess || r.Action == "block"
-			expr := []string{}
-			for _, s := range r.Processes {
-				expr = append(expr, processPattern(s))
-			}
-			emit(Object{"process_path_regex": expr})
-		}
-		if len(r.Domains) > 0 {
-			var match Plan
-			for _, s := range r.Domains {
-				x, _ := parseExpression(s)
-				match.addDomain(x)
-			}
-			row := Object{}
-			match.domainFields(row)
-			emit(row)
-		}
-		if len(r.Prefixes) > 0 {
-			// A previous IP action must also get a chance before a later FakeIP
-			// domain. Resolve only when the action could actually change.
-			if !resolve {
-				for _, later := range p.Rules[i+1:] {
-					if len(later.Domains) > 0 && later.Action != r.Action {
-						rows = append(rows, Object{"action": "resolve", "server": "real"})
-						resolve = true
-						break
-					}
-				}
-			}
-			cidrs := []string{}
-			for _, raw := range r.Prefixes {
-				if a, e := netip.ParseAddr(raw); e == nil {
-					raw = netip.PrefixFrom(a, a.BitLen()).String()
-				}
-				cidrs = append(cidrs, raw)
-			}
-			emit(Object{"ip_cidr": cidrs})
-		}
-	}
-	if direct {
-		// Bind direct egress to the physical default instead of following a more
-		// specific TUN route when a process exception overlaps a captured CIDR.
-		route["auto_detect_interface"] = true
-		out = append(out, Object{"type": "direct", "tag": "bypass"})
-	}
-	// A WFP-selected flow whose owner vanished must not silently fall
-	// through to the upstream when process blocking is configured.
-	if blockProcess {
-		rows = append(rows, Object{"action": "reject"})
-	}
-	route["rules"] = rows
-	return out
 }

@@ -3,8 +3,10 @@ package profiles
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -27,9 +29,10 @@ var uuid = regexp.MustCompile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-
 
 // Server is the persisted schema, separate from the core's runtime JSON.
 type Server struct {
-	// Preserve the Xray-specific spider path on import. The sing-box
-	// Reality outbound has no matching field.
-	SpiderX string
+	desktopFields
+	UnsupportedKey string `json:",omitempty"`
+	Issue          string `json:",omitempty"` // catalog-only diagnostic, never sent to the service
+	SpiderX        string
 	// Link metadata. Leave TLS negotiation to the selected uTLS fingerprint.
 	SupportsX25519MLKEM768                     string
 	ID, Label, Scheme, Host                    string
@@ -41,7 +44,7 @@ type Server struct {
 	Obfs, ObfsPassword                         string
 }
 
-func identity(s Server) Server { s.Label = ""; s.ID = ""; return s }
+func identity(s Server) Server { s.Label = ""; s.ID = ""; s.Issue = ""; return s }
 
 func decode(s string) (string, error) {
 	s = strings.NewReplacer("-", "+", "_", "/").Replace(s)
@@ -207,6 +210,17 @@ func parseLink(line string) (Server, error) {
 		} else if s.SNI, e = hostname(s.SNI); e != nil {
 			return s, badLink
 		}
+		// Explicit defaults emitted by common URI exporters. Never relax TLS verification.
+		for _, k := range []string{"allowInsecure", "insecure"} {
+			if q.Has(k) {
+				if v := get(k); v != "0" && v != "false" {
+					return s, badLink
+				}
+			}
+		}
+		if q.Get("headerType") == "none" {
+			q.Del("headerType")
+		}
 		s.Transport = get("type")
 		switch s.Transport {
 		case "", "tcp", "raw":
@@ -289,21 +303,128 @@ func linkText(raw []byte) (string, error) {
 	return body, nil
 }
 
-func Parse(raw []byte) ([]Server, error) {
+func Parse(raw []byte) ([]Server, error)                   { return parseList(raw, false) }
+func (formats Formats) Parse(raw []byte) ([]Server, error) { return formats.parseList(raw, false) }
+
+var schemeName = regexp.MustCompile("^[a-zA-Z][a-zA-Z0-9+.-]{0,31}$")
+
+// The only optional FinalMask operation is outgoing TCP fragmentation.
+// Do not drop other masks, protocol options, or an insecure TLS flag.
+func fragmentOnly(value string) bool {
+	raw := strings.TrimSpace(value)
+	if !strings.HasPrefix(raw, "{") {
+		decoded, err := decode(raw)
+		if err != nil {
+			return false
+		}
+		raw = decoded
+	}
+	var root map[string]json.RawMessage
+	if json.Unmarshal([]byte(raw), &root) != nil || len(root) != 1 {
+		return false
+	}
+	var layers []struct{ Type string }
+	if json.Unmarshal(root["tcp"], &layers) != nil || len(layers) == 0 {
+		return false
+	}
+	for _, layer := range layers {
+		if layer.Type != "fragment" {
+			return false
+		}
+	}
+	return true
+}
+
+func (formats Formats) subscriptionFallback(line string) (Server, bool) {
+	u, err := url.Parse(line)
+	if err != nil || len(line) > 65536 || !clean(line) {
+		return Server{}, false
+	}
+	issue := "parameters"
+	q, _ := url.ParseQuery(u.RawQuery)
+	switch u.Scheme {
+	case "vless", "trojan", "hysteria2", "hy2", "socks", "socks5", "ss":
+		if _, e := hostname(u.Hostname()); e != nil {
+			issue = "host"
+		} else if q.Has("fm") {
+			issue = "mask"
+		}
+	default:
+		issue = "protocol"
+	}
+	row, ok := unavailableLink(line)
+	row.Issue = issue
+	return row, ok
+}
+
+// Keep only a public display label and a stable identity for unavailable
+// records. Opaque authorities may contain a full base64 credential.
+func unavailableLink(line string) (Server, bool) {
+	scheme, rest, ok := strings.Cut(line, "://")
+	if !ok || !schemeName.MatchString(scheme) || len(line) > 65536 || !clean(line) {
+		return Server{}, false
+	}
+	raw, fragment, _ := strings.Cut(rest, "#")
+	if raw == "" || strings.ContainsAny(raw, "<>") {
+		return Server{}, false
+	}
+	scheme = strings.ToLower(scheme)
+	if scheme == "http" || scheme == "https" || scheme == "file" {
+		return Server{}, false
+	}
+	label, _ := url.PathUnescape(fragment)
+	if scheme == "vmess" && label == "" {
+		if data, err := decode(raw); err == nil {
+			var v struct {
+				PS string `json:"ps"`
+			}
+			if json.Unmarshal([]byte(data), &v) == nil {
+				label = v.PS
+			}
+		}
+	}
+	if !clean(label) || len(label) > 512 || strings.Contains(label, "://") {
+		label = ""
+	}
+	return Server{Scheme: scheme, Label: strings.TrimSpace(label), UnsupportedKey: fmt.Sprintf("%x", sha256.Sum256([]byte(scheme+"://"+raw)))}, true
+}
+
+// Formats applies the same capabilities to initial import, refresh and edits.
+type Formats struct{}
+
+func (formats Formats) parse(line string) (Server, error) {
+	if scheme, _, _ := strings.Cut(line, ":"); strings.EqualFold(scheme, "vless") {
+		return parseDesktopVLESS(line)
+	}
+	return parseLink(line)
+}
+
+func parseList(raw []byte, subscription bool) ([]Server, error) {
+	return (Formats{}).parseList(raw, subscription)
+}
+
+func (formats Formats) parseList(raw []byte, subscription bool) ([]Server, error) {
 	body, err := linkText(raw)
 	if err != nil {
 		return nil, err
 	}
 	var out []Server
 	seen := map[Server]bool{}
-	for i, line := range strings.Split(body, "\n") {
+	for i, line := range strings.Split(strings.TrimPrefix(body, "\ufeff"), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		s, e := parseLink(line)
+		s, e := formats.parse(line)
 		if e != nil {
-			return nil, fmt.Errorf("line %d: %w", i+1, badLink)
+			if !subscription {
+				return nil, fmt.Errorf("line %d: %w", i+1, badLink)
+			}
+			var ok bool
+			s, ok = formats.subscriptionFallback(line)
+			if !ok {
+				continue
+			}
 		}
 		key := identity(s)
 		if seen[key] {
@@ -333,52 +454,4 @@ func (s Server) Endpoint(ctx context.Context) (netip.AddrPort, error) {
 		ip = ips[0].Unmap()
 	}
 	return netip.AddrPortFrom(ip, s.Port), nil
-}
-func (s Server) Outbound(ep netip.AddrPort) map[string]any {
-	type obj = map[string]any
-	out := obj{"tag": "upstream", "server": ep.Addr().String(), "server_port": ep.Port(), "type": s.Scheme}
-	switch s.Scheme {
-	case "socks5":
-		out["type"] = "socks"
-		out["version"] = "5"
-		if s.User != "" {
-			out["username"] = s.User
-			out["password"] = s.Password
-		}
-	case "ss":
-		out["type"] = "shadowsocks"
-		out["method"] = s.Method
-		out["password"] = s.Password
-	case "trojan", "vless", "hysteria2":
-		if s.Scheme == "vless" {
-			out["uuid"] = s.User
-			if s.Flow != "" {
-				out["flow"] = s.Flow
-			}
-		} else {
-			out["password"] = s.Password
-		}
-		tls := obj{"enabled": true, "server_name": s.SNI}
-		if s.ALPN != "" {
-			tls["alpn"] = strings.Split(s.ALPN, ",")
-		}
-		if s.Obfs != "" {
-			out["obfs"] = obj{"type": s.Obfs, "password": s.ObfsPassword}
-		}
-		if s.Fingerprint != "" && s.Scheme != "hysteria2" {
-			tls["utls"] = obj{"enabled": true, "fingerprint": s.Fingerprint}
-		}
-		if s.PublicKey != "" {
-			tls["reality"] = obj{"enabled": true, "public_key": s.PublicKey, "short_id": s.ShortID}
-		}
-		out["tls"] = tls
-		if s.Transport == "ws" {
-			ws := obj{"type": "ws", "path": s.Path}
-			if s.WSHost != "" {
-				ws["headers"] = obj{"Host": s.WSHost}
-			}
-			out["transport"] = ws
-		}
-	}
-	return out
 }

@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// Each probe completes before the next one starts. Check sing-box's point
+// Each probe completes before the next one starts. Check Xray's point
 // of entry independently of the VM's external Ethernet trace.
 type capture struct {
 	src        netip.AddrPort
@@ -17,7 +17,26 @@ func captures(lines []string) ([]capture, error) {
 	var result []capture
 	var pending capture
 	for _, line := range lines {
-		if !strings.Contains(line, " core.log ") || !strings.Contains(line, "inbound/tun[capture]: inbound ") {
+		if !strings.Contains(line, " core.log ") {
+			continue
+		}
+		if _, rest, ok := strings.Cut(line, "processing from "); ok {
+			f := strings.Fields(rest)
+			if len(f) != 3 || f[1] != "to" {
+				return nil, fmt.Errorf("malformed Xray TUN event")
+			}
+			network, source, _ := strings.Cut(f[0], ":")
+			proto, destination, _ := strings.Cut(f[2], ":")
+			src, e := netip.ParseAddrPort(source)
+			dst, err := netip.ParseAddrPort(destination)
+			if e != nil || err != nil || network != proto || (network != "tcp" && network != "udp") {
+				return nil, fmt.Errorf("invalid Xray TUN endpoints")
+			}
+			result = append(result, capture{src: src, dst: dst.String(), proto: proto})
+			continue
+		}
+		// Archived packet traces have two records per capture.
+		if !strings.Contains(line, "[capture]: inbound ") {
 			continue
 		}
 		f := strings.Fields(line)

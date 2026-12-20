@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sagernet/gvisor/pkg/tcpip/stack"
+	"gvisor.dev/gvisor/pkg/tcpip/stack"
 )
 
 // In-process QEMU fixture only. The control address is on the guest LAN.

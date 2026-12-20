@@ -1,0 +1,10 @@
+package router
+
+import "testing"
+
+func TestZakopWProcessNameMatcher(t *testing.T) {
+	m := NewProcessNameMatcher([]string{"MiXeD.EXE", `C:\Lab\SELECTED.exe`})
+	if len(m.ProcessNames) != 1 || m.ProcessNames[0] != "mixed" || len(m.AbsPaths) != 1 || m.AbsPaths[0] != "c:/lab/selected.exe" {
+		t.Fatal("Windows process conditions changed", m)
+	}
+}

@@ -1,27 +1,11 @@
 package main
 
 import (
-	"context"
 	"net/netip"
 	"slices"
-	"strings"
 	"testing"
-
 	"zakopw/internal/policy"
 )
-
-func TestOnlySingleSessionID(t *testing.T) {
-	t.Setenv(secretEnv, "")
-	if _, err := coreCall(context.Background(), ""); err == nil {
-		t.Fatal("missing credential accepted")
-	}
-	t.Setenv(secretEnv, "test")
-	for _, bad := range []string{"../connections", "/", strings.Repeat("/", 36), "1234?test"} {
-		if _, err := coreCall(context.Background(), bad); err == nil || !strings.Contains(err.Error(), "invalid core session ID") {
-			t.Fatal(bad, err)
-		}
-	}
-}
 
 func TestPlanRetirement(t *testing.T) {
 	paths := []string{`C:\Lab\old.exe`, `C:\Lab\new.exe`}
@@ -47,32 +31,11 @@ func TestPlanRetirement(t *testing.T) {
 	add(0, "127.0.0.1", 1008)
 	add(2, "10.77.0.21", 1009) // no domain attribution
 	add(2, "192.0.2.4", 1010)  // ambiguous host
-	var flows []coreFlow
-	flow := func(id, port, host, dst string) {
-		f := coreFlow{ID: id}
-		m := &f.Metadata
-		m.Type = "tun/capture"
-		m.SourceIP = "172.31.254.1"
-		m.DestinationIP = dst
-		m.Network = "udp"
-		m.SourcePort = port
-		m.DestinationPort = "443"
-		m.Host = host
-		flows = append(flows, f)
-	}
-	flow("app", "1001", "", "203.0.113.22")
-	flow("ip", "1003", "", "203.0.113.20")
-	flow("domain", "1005", "X.OLD.test.", "")
-	flow("one", "1010", "y.old.test", "")
-	flow("two", "1010", "z.old.test", "")
-	got := planRetirement(old, next, paths, eps, flows)
-	if !slices.Equal(got.indices, []int{0, 1, 2, 3, 4}) || !slices.Equal(got.ids, []string{"app", "ip", "domain"}) {
+	if got := planRetirement(old, next, paths, eps); !slices.Equal(got, []int{0, 1, 2, 3, 4, 9}) {
 		t.Fatal(got)
 	}
-	if result := planRetirement(old, old, paths, eps, flows); len(result.indices)+len(result.ids) != 0 {
-		t.Fatal(result)
-	}
-	if domainMatch(next, "cdn.test") || !domainMatch(next, "x.cdn.test") || !domainMatch(old, "old.test") || domainMatch(old, "nold.test") {
-		t.Fatal("domain boundaries")
+	next.Domains = old.Domains
+	if got := planRetirement(old, next, paths, eps); !slices.Equal(got, []int{0, 1, 2, 3}) {
+		t.Fatal(got)
 	}
 }

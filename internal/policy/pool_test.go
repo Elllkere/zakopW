@@ -14,7 +14,7 @@ func TestWindowsDefaultPool(t *testing.T) {
 	if !p.Routes.Contains(netip.MustParseAddr("192.0.2.2")) || p.Routes.Contains(netip.MustParseAddr("198.18.1.127")) {
 		t.Fatal("router pool captured")
 	}
-	if p.Core()["dns"].(Object)["servers"].([]Object)[1]["inet4_range"] != Fake4 {
+	if p.testCore(53)["fakedns"].([]Object)[0]["ipPool"] != Fake4 {
 		t.Fatal("DNS mismatch")
 	}
 	if netip.MustParsePrefix(Fake4).Overlaps(netip.MustParsePrefix(RouterFake4)) {

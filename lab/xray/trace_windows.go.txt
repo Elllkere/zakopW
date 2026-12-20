@@ -1,0 +1,90 @@
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"time"
+
+	xnet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/core"
+)
+
+// A one-shot, unprivileged Desktop check. No local listener or system
+// routing. Never pass the profile on the command line or print errors.
+func desktopTrace() error {
+	const host = "www.cloudflare.com"
+	failed := errors.New("trace failed")
+	if name, err := os.Hostname(); err != nil || name != "ZAKOPW-LAB" {
+		return failed
+	}
+	if _, err := os.Stat("C:\\Lab\\guest.marker"); err != nil {
+		return failed
+	}
+	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 65537))
+	defer clear(raw)
+	var out struct {
+		Protocol string
+		Tag      string
+	}
+	if err != nil || len(raw) > 65536 || json.Unmarshal(raw, &out) != nil || out.Tag != "upstream" {
+		return failed
+	}
+	switch out.Protocol {
+	case "vless", "hysteria", "trojan", "shadowsocks", "socks":
+	default:
+		return failed
+	}
+	cfg, err := json.Marshal(map[string]any{
+		"log":       map[string]string{"loglevel": "none", "access": "none", "error": "none"},
+		"outbounds": []json.RawMessage{raw},
+	})
+	if err != nil {
+		return failed
+	}
+	defer clear(cfg)
+	instance, err := core.StartInstance("json", cfg)
+	if err != nil {
+		return failed
+	}
+	defer instance.Close()
+	pem, err := os.ReadFile("C:\\Lab\\roots.pem")
+	roots := x509.NewCertPool()
+	if err != nil || !roots.AppendCertsFromPEM(pem) {
+		return failed
+	}
+	tr := &http.Transport{
+		TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: host},
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return core.Dial(ctx, instance, xnet.TCPDestination(xnet.ParseAddress(host), 443))
+		},
+	}
+	defer tr.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", "https://"+host+"/cdn-cgi/trace", nil)
+	if err != nil {
+		return failed
+	}
+	res, err := tr.RoundTrip(req)
+	if err != nil {
+		return failed
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return failed
+	}
+	body, err := io.ReadAll(io.LimitReader(res.Body, 8193))
+	defer clear(body)
+	if err != nil || len(body) > 8192 {
+		return failed
+	}
+	_, err = os.Stdout.Write(body)
+	return err
+}

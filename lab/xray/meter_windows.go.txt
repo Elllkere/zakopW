@@ -1,0 +1,96 @@
+package dispatcher
+
+import (
+	"os"
+	"strconv"
+	"time"
+
+	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/common/buf"
+	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/internal/zakopwmeter"
+	"github.com/xtls/xray-core/transport"
+	"golang.org/x/sys/windows"
+)
+
+var trialMeter *meter.Table
+
+func init() {
+	if os.Getenv("COMPUTERNAME") != "ZAKOPW-LAB" {
+		return
+	}
+	if _, err := os.Stat("C:\\Lab\\guest.marker"); err != nil {
+		return
+	}
+	var files [2]*os.File
+	for i, key := range []string{meter.RequestEnv, meter.ReplyEnv} {
+		n, err := strconv.ParseUint(os.Getenv(key), 10, 64)
+		if err != nil || n == 0 {
+			return
+		}
+		h := windows.Handle(n)
+		if kind, err := windows.GetFileType(h); err != nil || kind != windows.FILE_TYPE_PIPE {
+			return
+		}
+		if windows.SetHandleInformation(h, windows.HANDLE_FLAG_INHERIT, 0) != nil {
+			return
+		}
+		files[i] = os.NewFile(uintptr(h), key)
+	}
+	trialMeter = new(meter.Table)
+	go func() {
+		defer files[0].Close()
+		defer files[1].Close()
+		_ = trialMeter.Serve(files[0], files[1])
+	}()
+}
+
+// Preserve the timed first read used by VLESS. The cached sniffing buffers
+// are consumed here exactly once, before proxy framing or encryption.
+type trialReader struct {
+	buf.TimeoutReader
+	flow *meter.Flow
+}
+
+func (r *trialReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
+	mb, err := r.TimeoutReader.ReadMultiBuffer()
+	r.flow.Upload(uint64(mb.Len()))
+	return mb, err
+}
+
+func (r *trialReader) ReadMultiBufferTimeout(d time.Duration) (buf.MultiBuffer, error) {
+	mb, err := r.TimeoutReader.ReadMultiBufferTimeout(d)
+	r.flow.Upload(uint64(mb.Len()))
+	return mb, err
+}
+
+func (r *trialReader) Interrupt() { common.Interrupt(r.TimeoutReader) }
+func (r *trialReader) Close() error { return common.Close(r.TimeoutReader) }
+
+type trialWriter struct {
+	buf.Writer
+	flow *meter.Flow
+}
+
+func (w *trialWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
+	n := mb.Len()
+	err := w.Writer.WriteMultiBuffer(mb)
+	if err == nil {
+		w.flow.Download(uint64(n))
+	}
+	return err
+}
+
+func (w *trialWriter) Interrupt() { common.Interrupt(w.Writer) }
+func (w *trialWriter) Close() error { return common.Close(w.Writer) }
+
+func meterLink(t *meter.Table, link *transport.Link, src, dst net.Destination) *meter.Flow {
+	reader, ok := link.Reader.(buf.TimeoutReader)
+	if !ok || (dst.Network != net.Network_TCP && dst.Network != net.Network_UDP) {
+		return nil
+	}
+	f := t.Open(uint16(src.Port), uint16(dst.Port), dst.Network == net.Network_UDP)
+	link.Reader = &trialReader{reader, f}
+	link.Writer = &trialWriter{link.Writer, f}
+	return f
+}

@@ -9,7 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
+
 	"testing"
 	"time"
 )
@@ -39,13 +39,9 @@ func TestRuleOrder(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	rows := p.Core()["route"].(Object)["rules"].([]Object)
-	if rows[1]["action"] != "resolve" || rows[2]["outbound"] != "bypass" || rows[3]["action"] != "reject" {
+	rows, resolve, bypass := p.XrayRules()
+	if !resolve || !bypass || len(rows) != 5 || rows[0]["outboundTag"] != "bypass" || rows[1]["outboundTag"] != "reject" || rows[1]["process"].([]string)[0] != "Discord.exe" || rows[2]["domain"] == nil || rows[3]["ip"] == nil || rows[4]["outboundTag"] != "reject" {
 		t.Fatal(rows)
-	}
-	expr := regexp.MustCompile(rows[3]["process_path_regex"].([]string)[0])
-	if !expr.MatchString("C:\\Apps\\DISCORD.EXE") || expr.MatchString("C:\\NotDiscord.exe") || expr.MatchString("DiscordXexe") {
-		t.Fatal(expr)
 	}
 	if len(p.ProcessNames) != 1 || len(p.Apps()) != 0 || len(p.Suffix) != 1 {
 		t.Fatal(p)
@@ -57,22 +53,22 @@ func TestRuleOrder(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if reversed.Core()["route"].(Object)["rules"].([]Object)[1]["action"] != "reject" {
+	if rows, _, _ := reversed.XrayRules(); rows[0]["outboundTag"] != "reject" {
 		t.Fatal("order not applied")
 	}
-	for _, bad := range []Rule{{Action: "block"}, {Action: "whatever", Domains: b.Domains}, {Action: "direct", Domains: []string{"equal:goog"}}, {Action: "proxy", Processes: []string{"..\\bad.exe"}}, {Action: "block", Processes: []string{"SING-BOX.exe"}}} {
+	for _, bad := range []Rule{{Action: "block"}, {Action: "whatever", Domains: b.Domains}, {Action: "direct", Domains: []string{"equal:goog"}}, {Action: "proxy", Processes: []string{"..\\bad.exe"}}, {Action: "block", Processes: []string{"XrAy.exe"}}} {
 		if _, e := Compile(orderedConfig(bad)); e == nil {
 			t.Errorf("accepted %+v", bad)
 		}
 	}
 }
 
-// Use the real sing-box matcher. Only local direct listeners are started,
+// Use the real Xray matcher. Only local direct listeners are started,
 // and both outbound labels point to distinct loopback response fixtures.
 func TestOrderedLoopback(t *testing.T) {
-	exe := os.Getenv("SING_BOX")
+	exe := os.Getenv("ZAKOPW_XRAY_VALIDATE")
 	if exe == "" {
-		t.Skip("requires sing-box")
+		t.Skip("requires Xray")
 	}
 	p, e := Compile(orderedConfig(
 		Rule{Action: "block", Domains: []string{"equal:bad.example.org", "*.sub.test", "goog", "starts:ads.", "ends:.tracker"}, Prefixes: []string{"203.0.113.3"}},
@@ -96,9 +92,7 @@ func TestOrderedLoopback(t *testing.T) {
 		}
 		return path
 	}
-	set, _ := p.DomainSet()
-	write(DomainFile, set)
-	check := exec.Command(exe, "check", "-c", write("full.json", p.SystemDNSCore()))
+	check := exec.Command(exe, "run", "-test", "-c", write("full.json", p.testCore(53)))
 	check.Dir = dir
 	if out, e := check.CombinedOutput(); e != nil {
 		t.Fatalf("%v %s", e, out)
@@ -126,38 +120,36 @@ func TestOrderedLoopback(t *testing.T) {
 		return l.Addr().(*net.TCPAddr).Port
 	}
 	ports := map[string]int{"bypass": fixture("direct"), "upstream": fixture("proxy")}
-	core := p.Core()
-	route := core["route"].(Object)
-	delete(route, "auto_detect_interface")
-	for _, row := range route["rules"].([]Object) {
-		if row["action"] == "route" {
-			row["override_address"] = "127.0.0.1"
-			row["override_port"] = ports[row["outbound"].(string)]
-		}
+	rows, _, _ := p.XrayRules()
+	for _, row := range rows {
+		delete(row, "inboundTag")
 	}
-	core["outbounds"] = []Object{{"tag": "upstream", "type": "direct"}, {"tag": "bypass", "type": "direct"}}
+	rows = append(rows, Object{"type": "field", "network": "tcp", "outboundTag": "reject"})
+	out := []Object{{"tag": "reject", "protocol": "blackhole"}}
+	for tag, port := range ports {
+		out = append(out, Object{"tag": tag, "protocol": "freedom", "settings": Object{"redirect": fmt.Sprintf("127.0.0.1:%d", port)}})
+	}
+	core := Object{"outbounds": out, "routing": Object{"rules": rows}}
 	cases := []struct{ dest, want string }{
 		{"203.0.113.10", "direct"}, {"203.0.113.3", ""}, {"198.51.100.20", "proxy"},
 		{"example.org", "direct"}, {"child.bad.example.org", "direct"}, {"bad.example.org", ""}, {"notexample.org", ""},
 		{"sub.test", "direct"}, {"x.sub.test", ""}, {"abc.test.example", "proxy"}, {"app.other.test", "proxy"},
 		{"198.51.101.1", "direct"}, {"abcgoogle.test", ""}, {"ads.site.test", ""}, {"x.metrics.tracker", ""}, {"notads.site.test", "direct"},
 	}
-	hosts := Object{}
+
 	var in []Object
 	var endpoints []string
 	var held []net.Listener
 	for i, test := range cases {
-		if _, e := netip.ParseAddr(test.dest); e != nil {
-			hosts[test.dest] = "10.11.12.13"
-		}
+
 		l := listen()
 		held = append(held, l)
 		endpoints = append(endpoints, l.Addr().String())
-		in = append(in, Object{"tag": fmt.Sprint(i), "type": "direct", "listen": "127.0.0.1", "listen_port": l.Addr().(*net.TCPAddr).Port, "override_address": test.dest, "override_port": 1})
+		// This fixture reserves and probes TCP only. The same UDP port may
+		// be unavailable on Windows even when the TCP listener succeeded.
+		in = append(in, Object{"tag": fmt.Sprint(i), "protocol": "dokodemo-door", "listen": "127.0.0.1", "port": l.Addr().(*net.TCPAddr).Port, "settings": Object{"network": "tcp", "address": test.dest, "port": 1}})
 	}
 	core["inbounds"] = in
-	core["dns"] = Object{"servers": []Object{{"type": "hosts", "tag": "real", "predefined": hosts}}, "final": "real"}
-	route["rules"] = append(route["rules"].([]Object), Object{"action": "reject"})
 	cmd := exec.Command(exe, "run", "-c", write("loop.json", core))
 	cmd.Dir = dir
 	var log bytes.Buffer

@@ -101,7 +101,14 @@ func udpProbe(mode, target string) observation {
 	defer tr.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
 	defer cancel()
-	req, e := http.NewRequestWithContext(ctx, "GET", "https://"+name+"/cdn-cgi/trace", nil)
+	path := "/cdn-cgi/trace"
+	if mode == "youtube" {
+		path = "/"
+	}
+	if mode == "thumbnail" {
+		path = "/vi/dQw4w9WgXcQ/hqdefault.jpg"
+	}
+	req, e := http.NewRequestWithContext(ctx, "GET", "https://"+name+path, nil)
 	if e != nil {
 		return o
 	}
@@ -115,6 +122,12 @@ func udpProbe(mode, target string) observation {
 	}
 	body, e := io.ReadAll(io.LimitReader(res.Body, 16384))
 	if e != nil {
+		return o
+	}
+	if mode == "youtube" || mode == "thumbnail" {
+		if len(body) > 1000 && ((mode == "youtube" && strings.HasPrefix(res.Header.Get("Content-Type"), "text/html")) || (mode == "thumbnail" && strings.HasPrefix(res.Header.Get("Content-Type"), "image/"))) {
+			o.Exit = "ok"
+		}
 		return o
 	}
 	for _, line := range strings.Split(string(body), "\n") {

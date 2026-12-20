@@ -1,0 +1,73 @@
+package dns
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/features/dns"
+)
+
+type trialResolver struct {
+	calls int
+	err   error
+}
+
+type unavailableFake struct{ *trialResolver }
+
+func (*unavailableFake) Name() string { return "FakeDNS" }
+
+func TestZakopWFakeUnavailable(t *testing.T) {
+	opt := dns.IPOption{IPv4Enable: true, FakeEnable: true}
+	fake := &unavailableFake{&trialResolver{err: dns.ErrEmptyResponse}}
+	real := &trialResolver{}
+	d := &DNS{ctx: context.Background(), clients: []*Client{
+		{server: fake, ipOption: &opt, timeoutMs: time.Second},
+		{tag: "zw-resolver-primary", server: real, ipOption: &opt, timeoutMs: time.Second},
+	}}
+	_, _, err := d.serialQuery("fixture.test", opt)
+	if fake.calls != 1 || real.calls != 0 || err != dns.RCodeError(2) {
+		t.Fatal("failed FakeDNS allocation reached the network", err)
+	}
+	opt.FakeEnable = false
+	if _, _, err := d.serialQuery("fixture.test", opt); err != nil || real.calls != 1 {
+		t.Fatal("internal real lookup failed", err)
+	}
+}
+
+func (r *trialResolver) Name() string         { return "test" }
+func (r *trialResolver) IsDisableCache() bool { return true }
+func (r *trialResolver) QueryIP(context.Context, string, dns.IPOption) ([]net.IP, uint32, error) {
+	r.calls++
+	if r.err != nil {
+		return nil, 0, r.err
+	}
+	return []net.IP{{192, 0, 2, 1}}, 30, nil
+}
+
+func TestZakopWDNSFallback(t *testing.T) {
+	opt := dns.IPOption{IPv4Enable: true}
+	for _, tc := range []struct {
+		primary, backup error
+		useBackup       bool
+		want            error
+	}{
+		{nil, nil, false, nil},
+		{dns.ErrEmptyResponse, nil, false, dns.ErrEmptyResponse},
+		{dns.RCodeError(3), nil, false, dns.RCodeError(3)},
+		{dns.RCodeError(2), nil, true, nil},
+		{context.DeadlineExceeded, nil, true, nil},
+		{context.DeadlineExceeded, dns.RCodeError(3), true, dns.RCodeError(3)},
+	} {
+		a, b := &trialResolver{err: tc.primary}, &trialResolver{err: tc.backup}
+		d := &DNS{ctx: context.Background(), clients: []*Client{
+			{tag: "zw-resolver-primary", server: a, ipOption: &opt, timeoutMs: time.Second},
+			{tag: "zw-resolver-backup", server: b, ipOption: &opt, timeoutMs: time.Second},
+		}}
+		ips, _, err := d.serialQuery("fixture.test", opt)
+		if a.calls != 1 || (b.calls == 1) != tc.useBackup || err != tc.want || (len(ips) > 0) != (tc.want == nil) {
+			t.Fatalf("%v: calls=%d/%d err=%v", tc, a.calls, b.calls, err)
+		}
+	}
+}

@@ -1,21 +1,56 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
-	"golang.org/x/sys/windows/registry"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"zakopw/internal/layout"
+
+	"golang.org/x/sys/windows/registry"
 	"zakopw/internal/desk"
 	"zakopw/internal/policy"
 )
 
-// Only inspect the requested EXE names. Never execute commands in registry
-// values, search remote shares, or walk an entire drive.
-func installedPaths(name string) []string {
+type ownerKey struct{}
+
+func cacheFor(ctx context.Context) string {
+	if owner, ok := ctx.Value(ownerKey{}).(string); ok {
+		return filepath.Join(layout.Runtime(), "exe-"+owner+".json")
+	}
+	return appCachePath()
+}
+func lookupFor(ctx context.Context) func(string) []string {
+	owner, _ := ctx.Value(ownerKey{}).(string)
+	return func(name string) []string { return installedFor(name, owner) }
+}
+
+// The service reads the owner's loaded hive instead of LocalSystem's HKCU.
+// Only inspect requested EXE names. Never execute registry commands.
+func installedFor(name, owner string) []string {
 	var paths []string
-	for _, root := range []registry.Key{registry.CURRENT_USER, registry.LOCAL_MACHINE} {
+	user := registry.CURRENT_USER
+	local, _ := os.UserCacheDir()
+	if owner != "" {
+		local = ""
+		user = 0
+		if k, e := registry.OpenKey(registry.USERS, owner, registry.READ); e == nil {
+			user = k
+			defer k.Close()
+		}
+		if k, e := registry.OpenKey(registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\`+owner, registry.QUERY_VALUE); e == nil {
+			if path, _, e := k.GetStringValue("ProfileImagePath"); e == nil && filepath.IsAbs(path) {
+				local = filepath.Join(path, "AppData", "Local")
+			}
+			k.Close()
+		}
+	}
+	for _, root := range []registry.Key{user, registry.LOCAL_MACHINE} {
+		if root == 0 {
+			continue
+		}
 		for _, view := range []uint32{registry.WOW64_64KEY, registry.WOW64_32KEY} {
 			k, e := registry.OpenKey(root, "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\"+name, registry.QUERY_VALUE|view)
 			if e != nil {
@@ -35,7 +70,7 @@ func installedPaths(name string) []string {
 	if stem == "" || stem == "." || stem == ".." {
 		return paths
 	}
-	if local, e := os.UserCacheDir(); e == nil {
+	if local != "" {
 		paths = append(paths, filepath.Join(local, stem, name), filepath.Join(local, "Programs", stem, name))
 		if name == "discord.exe" || name == "discordptb.exe" || name == "discordcanary.exe" {
 			base := filepath.Join(local, stem)

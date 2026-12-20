@@ -1,0 +1,129 @@
+package dns
+
+import (
+	"context"
+	"encoding/binary"
+	"io"
+	"strings"
+
+	"github.com/xtls/xray-core/common/buf"
+	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/net/cnc"
+	"github.com/xtls/xray-core/common/session"
+	"golang.org/x/net/dns/dnsmessage"
+)
+
+// ExchangeRecord handles only ordinary non-address queries. Keep the
+// answer on the wire intact (including unknown RRs and compression).
+func (s *DNS) ExchangeRecord(parent context.Context, wire []byte, tcp bool) []byte {
+	var q dnsmessage.Message
+	if len(wire) > buf.Size || q.Unpack(wire) != nil || q.Response || q.OpCode != 0 || len(q.Questions) != 1 || q.Questions[0].Class != dnsmessage.ClassINET {
+		return nil
+	}
+	question := q.Questions[0]
+	failure := func(code dnsmessage.RCode, tc bool) []byte {
+		m := dnsmessage.Message{Header: dnsmessage.Header{ID: q.ID, Response: true, RecursionDesired: q.RecursionDesired, RecursionAvailable: true, RCode: code, Truncated: tc}, Questions: q.Questions}
+		b, _ := m.Pack()
+		return b
+	}
+	switch question.Type {
+	case dnsmessage.TypeA, dnsmessage.TypeAAAA, 251, 252:
+		return failure(dnsmessage.RCodeRefused, false)
+	}
+	limit := 512
+	for _, rr := range q.Additionals {
+		if rr.Header.Type == dnsmessage.TypeOPT {
+			limit = min(max(int(rr.Header.Class), 512), buf.Size)
+		}
+	}
+	for _, client := range s.clients {
+		if client.tag != "zw-resolver-primary" && client.tag != "zw-resolver-backup" {
+			continue
+		}
+		if parent.Err() != nil {
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(s.ctx, client.timeoutMs)
+		stop := context.AfterFunc(parent, cancel)
+		ctx = session.ContextWithInbound(ctx, &session.Inbound{Tag: client.tag})
+		reply := client.exchangeWire(ctx, wire)
+		stop()
+		cancel()
+		var m dnsmessage.Message
+		if len(reply) > 65535 || m.Unpack(reply) != nil || !m.Response || m.OpCode != 0 || m.ID != q.ID || len(m.Questions) != 1 {
+			continue
+		}
+		r := m.Questions[0]
+		if question.Class != r.Class || question.Type != r.Type || !strings.EqualFold(question.Name.String(), r.Name.String()) {
+			continue
+		}
+		if m.RCode == dnsmessage.RCodeServerFailure || m.RCode == dnsmessage.RCodeRefused {
+			continue
+		}
+		if !tcp && len(reply) > limit {
+			return failure(m.RCode, true)
+		}
+		return reply
+	}
+	return failure(dnsmessage.RCodeServerFailure, false)
+}
+
+func (c *Client) exchangeWire(ctx context.Context, wire []byte) []byte {
+	content := &session.Content{Protocol: "dns", SkipDNSResolve: true}
+	ctx = session.ContextWithContent(ctx, content)
+	var conn net.Conn
+	var err error
+	switch server := c.server.(type) {
+	case *DoHNameServer:
+		content.Protocol = "https"
+		b, e := server.dohHTTPSContext(ctx, wire)
+		if e != nil {
+			return nil
+		}
+		return b
+	case *TCPNameServer:
+		conn, err = server.dial(ctx)
+		if err != nil {
+			return nil
+		}
+	case *ClassicNameServer:
+		link, e := server.dispatcher.Dispatch(toDnsContext(ctx, server.address.String()), *server.address)
+		if e != nil {
+			return nil
+		}
+		conn = cnc.NewConnection(cnc.ConnectionInputMulti(link.Writer), cnc.ConnectionOutputMultiUDP(link.Reader))
+	default:
+		return nil
+	}
+	// The dispatcher's virtual connections do not implement deadlines.
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer func() {
+		if stop() {
+			conn.Close()
+		}
+	}()
+	if _, ok := c.server.(*ClassicNameServer); ok {
+		if _, err = conn.Write(wire); err != nil {
+			return nil
+		}
+		b := make([]byte, buf.Size)
+		n, e := conn.Read(b)
+		if e != nil {
+			return nil
+		}
+		return b[:n]
+	}
+	packet := binary.BigEndian.AppendUint16(nil, uint16(len(wire)))
+	if _, err = conn.Write(append(packet, wire...)); err != nil {
+		return nil
+	}
+	var size uint16
+	if binary.Read(conn, binary.BigEndian, &size) != nil || size < 12 {
+		return nil
+	}
+	b := make([]byte, size)
+	if _, err = io.ReadFull(conn, b); err != nil {
+		return nil
+	}
+	return b
+}

@@ -1,0 +1,108 @@
+package dnsmanager
+
+import (
+	"net/netip"
+	"runtime"
+	"strings"
+	"syscall"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+// Reuse zakopW's COM wrappers. No enumeration of unrelated entries, no
+// subscription to system events and no persistent or cross-session table.
+type provider struct{ dns, cache *object }
+
+var routerPool = netip.MustParsePrefix("198.18.0.0/15")
+
+func valid(name string) bool {
+	if len(name) > 253 || !strings.Contains(name, ".") || name == "sp.v2.udp-over-tcp.arpa" || name == "sp.udp-over-tcp.arpa" {
+		return false
+	}
+	if _, err := netip.ParseAddr(name); err == nil {
+		return false
+	}
+	for _, label := range strings.Split(name, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, ch := range label {
+			if !(ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func combine(previous, name, entry string) string {
+	name = strings.TrimSuffix(strings.ToLower(name), ".")
+	if !valid(name) || !strings.EqualFold(name, strings.TrimSuffix(entry, ".")) || previous != "" && name != previous {
+		return ""
+	}
+	return name
+}
+
+func CachedName(ip netip.Addr) string {
+	if !routerPool.Contains(ip) {
+		return ""
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := windows.CoInitializeEx(0, windows.COINIT_MULTITHREADED); err != nil {
+		return ""
+	}
+	defer windows.CoUninitialize()
+	svc, err := connect("ROOT\\StandardCimv2")
+	if err != nil {
+		return ""
+	}
+	defer svc.release()
+	language, err := bstr("WQL")
+	if err != nil {
+		return ""
+	}
+	defer freeString.Call(language)
+	query, err := bstr("SELECT * FROM MSFT_DNSClientCache WHERE Data='" + ip.String() + "' AND Type=1 AND Status=0 AND Section=1 AND TimeToLive>0")
+	if err != nil {
+		return ""
+	}
+	defer freeString.Call(query)
+	var rows *object
+	// IWbemServices::ExecQuery, forward only, semisynchronous.
+	r, _, _ := syscall.SyscallN(svc.vt[20], uintptr(unsafe.Pointer(svc)), language, query, 0x30, 0, uintptr(unsafe.Pointer(&rows)))
+	if int32(r) < 0 || rows == nil {
+		return ""
+	}
+	defer rows.release()
+	var result string
+	for range 17 {
+		var row *object
+		var count uint32
+		// IEnumWbemClassObject::Next. Only a complete enumeration proves
+		// uniqueness. A timeout, error or excessive duplicate count fails.
+		r, _, _ = syscall.SyscallN(rows.vt[4], uintptr(unsafe.Pointer(rows)), 150, 1, uintptr(unsafe.Pointer(&row)), uintptr(unsafe.Pointer(&count)))
+		if r == 1 && count == 0 {
+			return result
+		}
+		if r != 0 || count != 1 || row == nil {
+			if row != nil {
+				row.release()
+			}
+			return ""
+		}
+		name, e1 := row.field("Name")
+		entry, e2 := row.field("Entry")
+		data, e3 := row.field("Data")
+		row.release()
+		if e1 != nil || e2 != nil || e3 != nil || data != ip.String() {
+			return ""
+		}
+		result = combine(result, name, entry)
+		if result == "" {
+			return ""
+		}
+	}
+	return ""
+}

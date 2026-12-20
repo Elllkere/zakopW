@@ -8,17 +8,17 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
 	"time"
 	"unsafe"
+	"zakopw/internal/layout"
 
 	"golang.org/x/sys/windows"
 
 	"zakopw/internal/policy"
 	"zakopw/internal/routes"
 )
-
-const coreExe = "C:\\Lab\\bin\\sing-box.exe"
 
 type ownedCore struct {
 	cmd  *exec.Cmd
@@ -30,20 +30,14 @@ type ownedCore struct {
 // Assign before sending any configuration. If the owner dies before
 // assignment the empty pipe cannot activate a TUN. Afterwards the job
 // closes the core automatically, including on an unhandled process exit.
-func startCore(p policy.Plan, secret string) (*ownedCore, error) {
+func startCore(ctx context.Context, p policy.Plan) (*ownedCore, error) {
 	if _, err := net.InterfaceByName(policy.Adapter); err == nil {
 		return nil, fmt.Errorf("adapter %s already exists", policy.Adapter)
 	}
-	rules, _ := p.DomainSet()
-	data, err := json.Marshal(rules)
+	cfg, args, err := coreConfig(p)
 	if err != nil {
 		return nil, err
 	}
-	if err = os.WriteFile(policy.DomainFile, data, 0600); err != nil {
-		return nil, err
-	}
-	cfg := p.SystemDNSCore()
-	cfg["experimental"] = policy.Object{"clash_api": policy.Object{"external_controller": coreAddr, "secret": secret}}
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return nil, err
@@ -54,7 +48,14 @@ func startCore(p policy.Plan, secret string) (*ownedCore, error) {
 		windows.CloseHandle(job)
 		return nil, err
 	}
-	cmd := exec.Command(coreExe, "run", "-c", "stdin")
+	cmd := exec.Command(layout.Core(), args...)
+	if layout.Pilot {
+		if !layout.ControllerAllowed() {
+			windows.CloseHandle(job)
+			return nil, errors.New("unregistered controller")
+		}
+		cmd.Dir = filepath.Dir(cmd.Path)
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP}
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
@@ -63,7 +64,7 @@ func startCore(p policy.Plan, secret string) (*ownedCore, error) {
 		windows.CloseHandle(job)
 		return nil, err
 	}
-	if err = cmd.Start(); err != nil {
+	if err = startMeteredCore(ctx, cmd); err != nil {
 		in.Close()
 		windows.CloseHandle(job)
 		return nil, err
@@ -125,13 +126,14 @@ func (c *ownedCore) table(ctx context.Context, p policy.Plan) (routes.Table, err
 		t, err = routes.Open(true)
 		if err == nil {
 			probe, stop := context.WithTimeout(limit, 500*time.Millisecond)
-			_, err = coreCall(probe, "")
+			err = coreReady(probe, c)
 			stop()
 			if err == nil {
-				err = t.PrepareOwnedTUN()
-			}
-			if err == nil {
-				err = t.Check(t.Managed(p.Routes), nil)
+				if p.Mode == "global" {
+					err = t.CheckGlobal()
+				} else if err = t.PrepareOwnedTUN(); err == nil {
+					err = t.Check(t.Managed(p.Routes), nil)
+				}
 			}
 			if err == nil {
 				return t, nil

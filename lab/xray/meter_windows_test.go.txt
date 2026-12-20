@@ -1,0 +1,40 @@
+package dispatcher
+
+import (
+	"bytes"
+	"testing"
+	"time"
+
+	"github.com/xtls/xray-core/common/buf"
+	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/internal/zakopwmeter"
+	"github.com/xtls/xray-core/transport"
+)
+
+func TestZakopWMeterLink(t *testing.T) {
+	table := new(meter.Table)
+	var out bytes.Buffer
+	link := &transport.Link{
+		Reader: &buf.TimeoutWrapperReader{Reader: buf.NewReader(bytes.NewBufferString("hello"))},
+		Writer: buf.NewWriter(&out),
+	}
+	f := meterLink(table, link, net.TCPDestination(net.LocalHostIP, 1234), net.TCPDestination(net.LocalHostIP, 443))
+	if f == nil {
+		t.Fatal("no flow")
+	}
+	mb, err := link.Reader.(buf.TimeoutReader).ReadMultiBufferTimeout(time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := link.Writer.WriteMultiBuffer(mb); err != nil || out.String() != "hello" {
+		t.Fatal(err)
+	}
+	f.Close()
+	var req, reply bytes.Buffer
+	req.WriteByte(1)
+	table.Serve(&req, &reply)
+	totals, rows, err := meter.Read(&reply, &req, true)
+	if err != nil || totals.Up != 5 || totals.Down != 5 || len(rows) != 0 {
+		t.Fatal(totals, rows, err)
+	}
+}

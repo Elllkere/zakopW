@@ -1,0 +1,125 @@
+package policy
+
+import (
+	"errors"
+	"net/netip"
+)
+
+// Only the router pool and the client's own FakeIP ranges may have their
+// destination restored. In particular a real IP with an SNI stays pinned.
+func excludedIPs(pools []netip.Prefix) []string {
+	var excluded []string
+	var visit func(netip.Prefix)
+	visit = func(p netip.Prefix) {
+		for _, pool := range pools {
+			if !pool.Overlaps(p) {
+				continue
+			}
+			if pool.Bits() <= p.Bits() {
+				return
+			}
+			bits := p.Bits()
+			right := p.Addr().AsSlice()
+			right[bits/8] |= 128 >> uint(bits%8)
+			a, _ := netip.AddrFromSlice(right)
+			visit(netip.PrefixFrom(p.Addr(), bits+1))
+			visit(netip.PrefixFrom(a, bits+1))
+			return
+		}
+		excluded = append(excluded, p.String())
+	}
+	visit(netip.MustParsePrefix("0.0.0.0/0"))
+	visit(netip.MustParsePrefix("::/0"))
+	return excluded
+}
+
+func (p Plan) XrayCore(dnsPort int, ordered bool) (Object, error) {
+	type obj = Object
+	proxy := p.Proxy
+	if proxy == nil && p.Server.IsValid() {
+		proxy = obj{"tag": "upstream", "protocol": "socks", "settings": obj{"address": p.Server.Addr().String(), "port": p.Server.Port()}}
+	}
+	switch proxy["protocol"] {
+	case "vless", "socks", "shadowsocks", "trojan", "hysteria":
+	default:
+		return nil, errors.New("unsupported Xray protocol")
+	}
+	if !ordered && !p.DNS.Equal(DNSSettings{}) {
+		return nil, errors.New("manual DNS requires the xray-rules build")
+	}
+	if p.Rules != nil && !ordered {
+		return nil, errors.New("ordered rules require the xray-rules build")
+	}
+	tun := obj{"name": Adapter, "mtu": 1400, "gateway": []string{Local4, Local6}}
+	capture := obj{"protocol": "tun", "tag": "capture", "settings": tun}
+	in := []obj{capture}
+	servers, dnsExits, dnsRoutes, err := p.XrayDNS()
+	if err != nil {
+		return nil, err
+	}
+	dns := obj{"servers": servers, "enableParallelQuery": false}
+	dnsRule := obj{"type": "field", "outboundTag": "dns-out"}
+	dnsOut := obj{}
+	out := []obj{proxy, {"protocol": "dns", "tag": "dns-out", "settings": dnsOut}}
+	out = append(out, dnsExits...)
+	rules := append([]obj{dnsRule}, dnsRoutes...)
+	routing := obj{}
+	cfg := obj{"log": obj{"loglevel": "warning"}, "dns": dns}
+	pools := []netip.Prefix{netip.MustParsePrefix(RouterFake4)}
+	sniff := []string{"http", "tls", "quic"}
+	if p.Mode == "global" {
+		tun["autoSystemRoutingTable"] = []string{"0.0.0.0/0", "::/0"}
+		tun["autoOutboundsInterface"] = "auto"
+		tun["autoSystemWfpBlockLeak"] = []string{"dns", "misconfigtun"}
+		tun["dns"] = []string{"172.31.254.2"}
+		dnsRule["inboundTag"] = []string{"capture"}
+		dnsRule["port"] = "53"
+		if ordered {
+			// A confirmed router address uses the fakedns sniff result
+			// even without a local pool. ipsExcluded limits it to 198.18/15.
+			sniff = append(sniff, "fakedns")
+		}
+		if p.IPv4OnlyUplink {
+			dns["queryStrategy"] = "UseIPv4"
+			dnsOut["rules"] = []obj{{"qType": 28, "action": "return", "rCode": 0}}
+		}
+	} else {
+		in = append(in, obj{"tag": "lab-dns", "listen": "127.0.0.1", "port": dnsPort, "protocol": "dokodemo-door", "settings": obj{"address": p.Resolver.String(), "port": 53, "network": "tcp,udp"}})
+		dnsRule["inboundTag"] = []string{"lab-dns"}
+		marker := p.DomainMarker()
+		names := append([]string{"full:" + marker}, p.XrayDomains()...)
+		dns["servers"] = append([]obj{{"address": "fakedns", "domains": names, "skipFallback": true}}, servers...)
+		dns["disableFallbackIfMatch"] = true
+		if len(p.Rules) > 0 {
+			rows, resolve, bypass := p.XrayRules()
+			rules = append(rules, rows...)
+			out = append(out, obj{"tag": "reject", "protocol": "blackhole"})
+			if resolve || bypass {
+				// Internal IP matching and ForceIP skip FakeDNS. Keep the
+				// configured servers available to them after FakeDNS.
+				dns["disableFallbackIfMatch"] = false
+			}
+			if resolve {
+				routing["domainStrategy"] = "IPOnDemand"
+			}
+			if bypass {
+				// A direct exception can overlap an installed TUN prefix.
+				tun["autoOutboundsInterface"] = "auto"
+				out = append(out, obj{"tag": "bypass", "protocol": "freedom",
+					"streamSettings": obj{"sockopt": obj{"domainStrategy": "ForceIP"}}})
+			}
+		}
+		cfg["fakedns"] = []obj{{"ipPool": p.FakeRange4(), "poolSize": 250}, {"ipPool": Fake6, "poolSize": 4096}}
+		pools = append(pools, netip.MustParsePrefix(p.FakeRange4()), netip.MustParsePrefix(Fake6))
+		sniff = append(sniff, "fakedns")
+	}
+	if ordered {
+		// Keep the IPv4-only Global AAAA exception ahead of the catch-all.
+		rr, _ := dnsOut["rules"].([]obj)
+		dnsOut["rules"] = append(rr, obj{"action": "hijack"})
+	}
+	capture["sniffing"] = obj{"enabled": true, "destOverride": sniff, "ipsExcluded": excludedIPs(pools)}
+	routing["rules"] = rules
+	cfg["inbounds"], cfg["outbounds"], cfg["routing"] = in, out, routing
+	return cfg, nil
+}

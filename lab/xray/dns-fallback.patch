@@ -1,0 +1,23 @@
+diff --git a/app/dns/dns.go b/app/dns/dns.go
+--- a/app/dns/dns.go
++++ b/app/dns/dns.go
+@@ -417,5 +417,18 @@
+ 		}
+ 
+-		errors.LogInfoInner(s.ctx, err, "failed to lookup ip for domain ", domain, " at server ", client.Name(), " in serial query mode")
++		// A failed local assignment must not expose the selected name
++		// to a real resolver, even with IPOnDemand or direct exceptions.
++		if client.Name() == "FakeDNS" {
++			return nil, 0, dns.RCodeError(2)
++		}
++		// In zakopW a valid negative reply completes the query. In
++		// particular never disclose a negative name to the backup server.
++		if strings.HasPrefix(client.tag, "zw-resolver-") {
++			if go_errors.Is(err, dns.ErrEmptyResponse) || dns.RCodeFromError(err) == 3 {
++				return nil, ttl, err
++			}
++		}
++
++		errors.LogInfoInner(s.ctx, err, "failed to lookup ip for domain ", domain, " at server ", client.Name(), " in serial query mode")
+ 		if err == nil {
+ 			err = dns.ErrEmptyResponse

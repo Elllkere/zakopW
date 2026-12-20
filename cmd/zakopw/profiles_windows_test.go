@@ -31,6 +31,12 @@ func TestClientProfiles(t *testing.T) {
 	if e != nil || p.Server != netip.MustParseAddrPort("203.0.113.2:443") {
 		t.Fatal(e)
 	}
+	if next, err := profilePlan(ctx, file, db, netip.MustParseAddr("10.0.3.3")); err != nil || next.Resolver.String() != "10.0.3.3" {
+		t.Fatal("stale resolver after interface change", err)
+	}
+	if _, err := profilePlan(ctx, file, db, netip.MustParseAddr("203.0.113.20")); err == nil {
+		t.Fatal("new DNS address would be routed through TUN")
+	}
 	b, _ := json.Marshal(p)
 	if strings.Contains(string(b), "not-public") {
 		t.Fatal("plan leaked credentials")
@@ -49,8 +55,12 @@ func TestClientProfiles(t *testing.T) {
 	if e != nil || next.Server != p.Server {
 		t.Fatal("live edit changed active proxy", e)
 	}
-	out := next.SystemDNSCore()["outbounds"].([]policy.Object)[0]
-	if out["type"] != "trojan" || out["password"] != "not-public" {
+	cfg, err := next.XrayCore(53, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := cfg["outbounds"].([]policy.Object)[0]
+	if out["protocol"] != "trojan" || out["settings"].(policy.Object)["password"] != "not-public" {
 		t.Fatal("wrong session configuration")
 	}
 	raw, e := os.ReadFile(file)

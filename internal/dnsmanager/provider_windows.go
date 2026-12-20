@@ -6,6 +6,7 @@ import (
 	"golang.org/x/sys/windows"
 	"strings"
 	"unsafe"
+	"zakopw/internal/layout"
 )
 
 const nrpt = "PS_DnsClientNrptRule"
@@ -94,7 +95,7 @@ func coreListener() (windows.Handle, error) {
 	size := uint32(len(buf))
 	err = windows.QueryFullProcessImageName(h, 0, &buf[0], &size)
 	udp, e := listenerPID(false)
-	if err != nil || e != nil || udp != pid || !strings.EqualFold(windows.UTF16ToString(buf), "C:\\Lab\\bin\\sing-box.exe") {
+	if err != nil || e != nil || udp != pid || !strings.EqualFold(windows.UTF16ToString(buf), layout.Core()) {
 		windows.CloseHandle(h)
 		return 0, fmt.Errorf("unexpected DNS listener on TCP/UDP 53 (%v, %v)", err, e)
 	}

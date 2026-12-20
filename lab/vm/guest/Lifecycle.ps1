@@ -31,7 +31,7 @@ function Get-LifeLog {
     foreach($line in $logTask.Result.Split([char]10)){if($line.Trim()){Record-Hybrid "core.log client $($line.Trim())"}}
 }
 function Assert-LifeClean($label){
-    if((Get-DnsClientNrptRule) -or (Test-Path C:\Lab\zakopw-nrpt.json) -or (Get-Process sing-box,wfp-route -ErrorAction SilentlyContinue) -or (Get-Process zakopw -ErrorAction SilentlyContinue |Where-Object Id -ne $ctl.Id)){throw "Residual processes or DNS $label"}
+    if((Get-DnsClientNrptRule) -or (Test-Path C:\Lab\zakopw-nrpt.json) -or (Get-Process xray,wfp-route -ErrorAction SilentlyContinue) -or (Get-Process zakopw -ErrorAction SilentlyContinue |Where-Object Id -ne $ctl.Id)){throw "Residual processes or DNS $label"}
     if((Get-NetIPAddress -IPAddress 172.31.254.1 -ErrorAction SilentlyContinue) -or (Get-NetRoute |Where-Object NextHop -in '172.31.254.2','fd73:616b:6f70::2')){throw "Residual TUN $label"}
     $real=@([Net.Dns]::GetHostAddresses('voice.example.test.')|ForEach-Object {$_.IPAddressToString}|Sort-Object)
     if(($real -join ',') -ne '10.77.0.21,fd77::21'){throw "DNS not restored $label"}
@@ -43,7 +43,7 @@ function Test-LifeActive($label) {
     Assert-Paths 6
     $fake=@([Net.Dns]::GetHostAddresses('voice.example.test.')|ForEach-Object {$_.IPAddressToString}|Sort-Object)
     if($fake.Count -ne 2 -or $fake[0] -notlike '192.0.2.*' -or $fake[1] -notlike '2001:2:*' -or @(Get-DnsClientNrptRule).Count -ne 1 -or !(Test-Path C:\Lab\zakopw-nrpt.json)){throw 'Missing DNS policy'}
-    $core=Get-Process sing-box
+    $core=Get-Process xray
     $guard=Get-Process zakopw|Where-Object Id -ne $ctl.Id
     $helper=Get-Process wfp-route
     Record-Hybrid "ACTIVE $label $($ctl.Id)/$($core.Id)/$($helper.Id)/$($guard.Id) $($fake -join ',')"
@@ -57,7 +57,7 @@ function Test-Lifecycle {
         Set-NetIPInterface -InterfaceIndex $nic.ifIndex -AddressFamily $af -Forwarding Disabled -WeakHostSend Disabled -WeakHostReceive Disabled -PolicyStore ActiveStore
     }
     Set-DnsClientServerAddress -InterfaceIndex $nic.ifIndex -ServerAddresses '10.77.0.53'
-    $script:fw=New-NetFirewallRule -DisplayName 'ZakopW lifecycle guest' -Program 'C:\Lab\bin\sing-box.exe' -Direction Inbound -Action Allow -LocalAddress '172.31.254.1','fd73:616b:6f70::1' -PolicyStore ActiveStore
+    $script:fw=New-NetFirewallRule -DisplayName 'ZakopW lifecycle guest' -Program 'C:\Lab\bin\xray.exe' -Direction Inbound -Action Allow -LocalAddress '172.31.254.1','fd73:616b:6f70::1' -PolicyStore ActiveStore
     try {
         if($withProfiles){
             $rules=Get-Content hybrid-vm.json -Raw|ConvertFrom-Json
@@ -76,7 +76,7 @@ function Test-Lifecycle {
         Assert-LifeClean before
         Invoke-LifeCommand connect 'OK connect connected 1'
         Test-LifeActive first
-        $old=Get-Process sing-box
+        $old=Get-Process xray
         if($withProfiles){
             & .\zakopw.exe profiles profiles.db select none
             if($LASTEXITCODE){throw 'Deselect failed'}

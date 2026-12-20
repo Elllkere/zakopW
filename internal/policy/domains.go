@@ -90,22 +90,3 @@ func (p *Plan) addDomain(x expression) {
 		p.Patterns = append(p.Patterns, regexp.QuoteMeta(x.value)+"$")
 	}
 }
-
-func (p Plan) domainFields(row Object) {
-	if len(p.Exact) > 0 {
-		row["domain"] = p.Exact
-	}
-	suffix := append([]string{}, p.Suffix...)
-	for _, s := range p.Subdomains {
-		suffix = append(suffix, "."+s)
-	}
-	if len(suffix) > 0 {
-		row["domain_suffix"] = suffix
-	}
-	if len(p.Keywords) > 0 {
-		row["domain_keyword"] = p.Keywords
-	}
-	if len(p.Patterns) > 0 {
-		row["domain_regex"] = p.Patterns
-	}
-}

@@ -50,14 +50,16 @@ func TestHysteria2(t *testing.T) {
 		t.Fatal("failed to decode link")
 	}
 	ep := netip.MustParseAddrPort("203.0.113.2:443")
-	out := s.Outbound(ep)
-	tls := out["tls"].(map[string]any)
-	obfs := out["obfs"].(map[string]any)
-	if out["type"] != "hysteria2" || out["password"] != s.Password || tls["utls"] != nil || tls["insecure"] != nil || tls["enabled"] != true || tls["server_name"] != "cdn.test" || obfs["type"] != "salamander" || obfs["password"] != s.ObfsPassword {
+	type obj = map[string]any
+	out := s.DesktopOutbound(ep)
+	stream := out["streamSettings"].(obj)
+	tls := stream["tlsSettings"].(obj)
+	obfs := stream["finalmask"].(obj)["udp"].([]obj)[0]
+	if out["protocol"] != "hysteria" || stream["hysteriaSettings"].(obj)["auth"] != s.Password || tls["allowInsecure"] == true || tls["serverName"] != "cdn.test" || obfs["type"] != "salamander" || obfs["settings"].(obj)["password"] != s.ObfsPassword {
 		t.Fatal("wrong outbound")
 	}
 	alt, e := parseLink("hy2://alice:pass%3Aword@host.test/?insecure=0")
-	if e != nil || alt.Scheme != "hysteria2" || alt.Password != "alice:pass:word" || alt.Port != 443 || alt.SNI != "host.test" || alt.Outbound(ep)["obfs"] != nil {
+	if e != nil || alt.Scheme != "hysteria2" || alt.Password != "alice:pass:word" || alt.Port != 443 || alt.SNI != "host.test" || alt.DesktopOutbound(ep)["streamSettings"].(obj)["finalmask"] != nil {
 		t.Fatal("userpass or port")
 	}
 	for _, q := range []string{"obfs=salamander", "obfs-password=only", "obfs=custom&obfs-password=test", "insecure=1", "allowInsecure=true", "security=none", "alpn=h2", "sni=x.test&sni=y.test", "unknown=1", "obfs=salamander&obfs-password=%00", "pinSHA256=invalid"} {

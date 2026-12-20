@@ -11,8 +11,10 @@ import (
 	"time"
 	"zakopw/internal/desk"
 	"zakopw/internal/dnsmanager"
+	"zakopw/internal/driver"
 	"zakopw/internal/health"
 	"zakopw/internal/labweb"
+	"zakopw/internal/layout"
 	"zakopw/internal/policy"
 	"zakopw/internal/routes"
 )
@@ -23,7 +25,37 @@ func main() {
 		os.Exit(1)
 	}
 }
+func trialCommand(a []string) bool {
+	if len(a) == 1 && (a[0] == "--dns-guard" || a[0] == "--dns-guard-patterns") {
+		return true
+	}
+	if layout.XrayDesktop {
+		return len(a) == 2 && (a[0] == "lab-service" || a[0] == "lab-install-service" || a[0] == "lab-remove-service")
+	}
+	return len(a) == 3 && a[0] == "lab-client"
+}
+
 func run(a []string) error {
+	if layout.XrayLab && !layout.Pilot && (!layout.ControllerAllowed() || !trialCommand(a)) {
+		return fmt.Errorf("Xray trial requires the dedicated Lab guest")
+	}
+	if layout.Pilot && (len(a) != 1 || (a[0] != "msi-service" && a[0] != "--dns-guard" && a[0] != "--dns-guard-patterns")) {
+		return fmt.Errorf("start via the installed service")
+	}
+	if len(a) == 1 && a[0] == "lab-driver-status" && desk.Guest() {
+		if e := driver.Check(); e != nil {
+			fmt.Println(e)
+			return nil
+		}
+		fmt.Println("wfp-driver-ready")
+		return nil
+	}
+	if len(a) == 1 && a[0] == "msi-service" {
+		return serviceCommand(a[0], "")
+	}
+	if len(a) == 2 && (a[0] == "lab-service" || a[0] == "lab-install-service" || a[0] == "lab-remove-service") {
+		return serviceCommand(a[0], a[1])
+	}
 	if len(a) == 1 && a[0] == "lab-desktop" {
 		root, e := desk.Root()
 		if e != nil {
@@ -41,7 +73,7 @@ func run(a []string) error {
 		return dnsmanager.RunGuest(a[0] == "--dns-guard-patterns")
 	}
 	if len(a) != 2 {
-		return fmt.Errorf("usage: zakopw plan|render|render-dns|domain-set|check-internet|lab-client|lab-routes|lab-dns|lab-failover|lab-online FILE.json")
+		return fmt.Errorf("usage: zakopw plan|render|render-dns|check-internet|lab-client|lab-routes|lab-dns|lab-failover|lab-online FILE.json")
 	}
 	if a[0] == "check-internet" {
 		return checkInternet(a[1])
@@ -54,7 +86,7 @@ func run(a []string) error {
 		return err
 	}
 	out := json.NewEncoder(os.Stdout)
-	if a[0] == "lab-dns" || a[0] == "render-dns" || a[0] == "domain-set" {
+	if a[0] == "lab-dns" || a[0] == "render-dns" {
 		p, err = p.LiveDNS()
 		if err != nil {
 			return err
@@ -64,16 +96,16 @@ func run(a []string) error {
 	switch a[0] {
 	case "plan":
 		return out.Encode(p)
-	case "render":
-		return out.Encode(p.Core())
-	case "domain-set":
-		set, _ := p.DomainSet()
-		return out.Encode(set)
-	case "render-dns":
-		cfg := p.SystemDNSCore()
-		if secret := os.Getenv(secretEnv); secret != "" {
-			cfg["experimental"] = policy.Object{"clash_api": policy.Object{"external_controller": coreAddr, "secret": secret}}
+	case "render", "render-dns":
+		port := 15353
+		if a[0] == "render-dns" {
+			port = 53
 		}
+		cfg, e := p.XrayCore(port, trialOrdered)
+		if e != nil {
+			return e
+		}
+		cfg["log"].(policy.Object)["loglevel"] = "info"
 		return out.Encode(cfg)
 	case "lab-routes", "lab-dns", "lab-failover", "lab-online":
 		if a[0] != "lab-routes" && !p.WFP() {
@@ -150,7 +182,7 @@ func watch(ctx context.Context, path string, p policy.Plan, table routes.Table, 
 	}
 	var dnsExited <-chan struct{}
 	if mode == "lab-dns" {
-		_, marker := p.DomainSet()
+		marker := p.DomainMarker()
 		if e := waitSet(ctx, marker, p.FakeRange4(), "127.0.0.1:53"); e != nil {
 			return e
 		}
@@ -195,6 +227,11 @@ func watch(ctx context.Context, path string, p policy.Plan, table routes.Table, 
 				return fmt.Errorf("network changed: %w", err)
 			}
 		case <-renew.C:
+			if wfp != nil {
+				if e := driver.Check(); e != nil {
+					return e
+				}
+			}
 			if err = c.Sync(table.Managed(p.Routes)); err != nil {
 				return err
 			}
@@ -219,7 +256,7 @@ func watch(ctx context.Context, path string, p policy.Plan, table routes.Table, 
 				next := p
 				if time.Now().After(nextLookup) {
 					nextLookup = time.Now().Add(5 * time.Second)
-					next = preloadApps(p, "", installedPaths)
+					next = preloadApps(p, "", lookupFor(ctx))
 				}
 				next, e := discoverApps(next)
 				if e != nil {
@@ -233,8 +270,12 @@ func watch(ctx context.Context, path string, p policy.Plan, table routes.Table, 
 						return e
 					}
 					p = next
-					rememberApps(p, appCachePath())
+					rememberApps(p, cacheFor(ctx))
 				}
+				continue
+			}
+			if ready != nil || layout.XrayLab {
+				// Controllers replace the complete session on reload.
 				continue
 			}
 			next, e := policy.ReadFor(path, p.Server, p.Proxy)
@@ -253,7 +294,7 @@ func watch(ctx context.Context, path string, p policy.Plan, table routes.Table, 
 				}
 			}
 			domains := !slices.Equal(p.Domains, next.Domains)
-			if p.WFP() != next.WFP() || next.FakeRange4() != p.FakeRange4() || next.Mode != p.Mode || next.Server != p.Server || next.Resolver != p.Resolver || (domains && dns == nil) {
+			if p.WFP() != next.WFP() || next.FakeRange4() != p.FakeRange4() || next.Mode != p.Mode || next.Server != p.Server || next.Resolver != p.Resolver || !next.DNS.Equal(p.DNS) || (domains && dns == nil) {
 				fmt.Fprintln(os.Stderr, "incompatible profile, keeping previous policy")
 				continue
 			}
@@ -261,7 +302,7 @@ func watch(ctx context.Context, path string, p policy.Plan, table routes.Table, 
 				continue
 			}
 			start := time.Now()
-			rejected, fatal := applyRules(ctx, p, next, c, table, wfp, dns)
+			rejected, fatal := applyRules(ctx, dns, p, next, c, table, wfp)
 			if fatal != nil {
 				return fatal
 			}

@@ -14,9 +14,7 @@ try{
     Copy-Item "$PSScriptRoot/wfp/*","$PSScriptRoot/voice/relay.json","$root/bin/wfp-route.exe","$root/bin/processprobe.exe","$evidence/ProtonVPN.CalloutDriver.*" $payload.FullName
     & "$root/bin/zakopw.exe" render "$root/examples/wfp-vm.json" |Set-Content "$Run/guest/tun.json" -Encoding utf8NoBOM
     if($LASTEXITCODE){throw 'render failed'}
-    $cfg=Get-Content "$Run/guest/tun.json" -Raw |ConvertFrom-Json
-    $cfg.inbounds[0].stack='gvisor'
-    $cfg|ConvertTo-Json -Depth 20|Set-Content "$Run/guest/tun.json" -Encoding utf8NoBOM
+    & "$PSScriptRoot/stage-lab.ps1" $payload.FullName
     if((Get-FileHash DiscordPrevious.exe).Hash -ne 'C3CC0F95105EFD8698425D7D92CED95D7AE0A1D9A55CE443D36FB9D776E1AFE0'){throw 'Discord hash mismatch'}
     Copy-Item DiscordPrevious.exe "$Run/guest/DiscordSetup.exe"
     Copy-Item baseline.json "$Run/state.json"

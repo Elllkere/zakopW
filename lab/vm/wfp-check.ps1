@@ -9,9 +9,12 @@ $from=@{}
 $to=@{}
 $socks=@{}
 foreach($line in $lines){
-    if($line -match 'tun.err (\d+) inbound/tun from 172\.31\.254\.1:(\d+)'){$from[$Matches[2]]=$Matches[1]}
-    if($line -match 'tun.err (\d+) inbound/tun to (\S+)'){$to[$Matches[1]]=$Matches[2]}
-    if($line -match 'tun.err (\d+) outbound/socks to (\S+)'){$socks[$Matches[1]]=$Matches[2]}
+    if($line -match 'XRAY (tcp|udp) (\d+) (\S+) upstream'){
+        $id="$($Matches[1])/$($Matches[2])/$($Matches[3])"
+        $from[$Matches[2]]=$id
+        $to[$id]=$Matches[3]
+        $socks[$id]=$Matches[3]
+    }
 }
 foreach($line in $lines){
     if($line -match '^(\d\d:\d\d:\d\d) (direct|selected|extra) (tcp|udp).*local=[0-9.]+:(\d+) peer=([0-9.]+):(\d+) (DNS|TLS) (.*)$'){

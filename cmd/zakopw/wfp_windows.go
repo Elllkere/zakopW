@@ -12,11 +12,12 @@ import (
 	"strings"
 	"time"
 
+	"zakopw/internal/layout"
 	"zakopw/internal/policy"
 	"zakopw/internal/routes"
 )
 
-// Only the lab guest has the driver, executable and marker. The helper owns
+// The helper owns
 // a dynamic WFP session. Its stdin has a single writer in this process.
 type wfpLease struct {
 	active  int
@@ -56,7 +57,7 @@ func validateApps(p policy.Plan) error {
 	}
 	dir := filepath.Dir(self)
 	var reserved []os.FileInfo
-	for _, file := range []string{self, filepath.Join(dir, "wfp-route.exe"), filepath.Join(dir, "bin", "sing-box.exe")} {
+	for _, file := range []string{self, filepath.Join(dir, "wfp-route.exe"), filepath.Join(dir, "bin", layout.CoreFile)} {
 		info, e := os.Stat(file)
 		if e != nil {
 			return e
@@ -115,12 +116,8 @@ func (l *wfpLease) update(p policy.Plan) error {
 }
 
 func startWFP(ctx context.Context, p policy.Plan) (*wfpLease, error) {
-	host, e := os.Hostname()
-	if e != nil || !strings.EqualFold(host, "ZAKOPW-LAB") {
-		return nil, fmt.Errorf("WFP requires the lab guest")
-	}
-	if _, e = os.Stat("C:\\Lab\\guest.marker"); e != nil {
-		return nil, e
+	if !layout.ControllerAllowed() {
+		return nil, fmt.Errorf("unexpected WFP controller")
 	}
 	self, e := os.Executable()
 	if e != nil {

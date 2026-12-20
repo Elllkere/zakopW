@@ -17,9 +17,9 @@ import (
 
 // Local integration only. Never pass a TUN inbound to "run" in tests.
 func TestCoreLoopback(t *testing.T) {
-	exe := os.Getenv("SING_BOX")
+	exe := os.Getenv("ZAKOPW_XRAY_VALIDATE")
 	if exe == "" {
-		t.Skip("set SING_BOX to enable loopback integration")
+		t.Skip("set ZAKOPW_XRAY_VALIDATE to enable loopback integration")
 	}
 	p, err := Read("../../examples/selective.json")
 	if err != nil {
@@ -33,7 +33,7 @@ func TestCoreLoopback(t *testing.T) {
 		}
 		p.addDomain(x)
 	}
-	core := p.Core()
+	core := p.testCore(15353)
 	write := func(name string, obj Object) string {
 		b, e := json.Marshal(obj)
 		if e != nil {
@@ -49,8 +49,8 @@ func TestCoreLoopback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, c := range map[string]Object{"global": g.Core(), "selective": core} {
-		if out, e := exec.Command(exe, "check", "-c", write(name, c)).CombinedOutput(); e != nil {
+	for name, c := range map[string]Object{"global": g.testCore(53), "selective": core} {
+		if out, e := exec.Command(exe, "run", "-test", "-c", write(name, c)).CombinedOutput(); e != nil {
 			t.Fatalf("%v %s", e, out)
 		}
 	}
@@ -83,25 +83,24 @@ func TestCoreLoopback(t *testing.T) {
 		}
 	}()
 	// Replace the upstream with an isolated SOCKS inbound restricted to the echo endpoint.
-	in := core["inbounds"].([]Object)[1:]
-	core["inbounds"] = append(in,
-		Object{"type": "direct", "tag": "test", "listen": host, "listen_port": 15354, "override_address": "192.0.2.2", "override_port": port},
-		Object{"type": "socks", "tag": "local", "listen": host, "listen_port": 15355})
+	in := core["inbounds"].([]Object)
+	core["inbounds"] = []Object{in[1], {"protocol": "socks", "tag": "capture", "listen": host, "port": 15354, "settings": Object{"udp": true, "ip": host}, "sniffing": in[0]["sniffing"]},
+		{"protocol": "socks", "tag": "local", "listen": host, "port": 15355, "settings": Object{"udp": true, "ip": host}}}
 	out := core["outbounds"].([]Object)
-	out[0]["server"] = host
-	out[0]["server_port"] = 15355
-	core["outbounds"] = append(out, Object{"type": "direct", "tag": "echo"})
-	route := core["route"].(Object)
-	delete(route, "auto_detect_interface")
-	route["rules"] = append(route["rules"].([]Object),
-		Object{"inbound": "local", "network": "udp", "domain": "voice.example.test", "override_address": host, "port": port, "override_port": udp.LocalAddr().(*net.UDPAddr).Port, "action": "route", "outbound": "echo"},
-		Object{"inbound": "local", "network": "tcp", "domain": "voice.example.test", "override_address": host, "port": port, "action": "route", "outbound": "echo"},
-		Object{"inbound": "local", "action": "reject"})
+	out[0]["settings"] = Object{"address": host, "port": 15355}
+	rules := core["routing"].(Object)["rules"].([]Object)[:1]
+	for network, addr := range map[string]string{"tcp": tcp.Addr().String(), "udp": udp.LocalAddr().String()} {
+		out = append(out, Object{"protocol": "freedom", "tag": network, "settings": Object{"redirect": addr}})
+		rules = append(rules, Object{"type": "field", "inboundTag": []string{"local"}, "domain": []string{"full:voice.example.test"}, "network": network, "outboundTag": network})
+	}
+	core["outbounds"] = append(out, Object{"protocol": "blackhole", "tag": "reject"})
+	core["routing"].(Object)["rules"] = append(rules, Object{"type": "field", "inboundTag": []string{"local"}, "outboundTag": "reject"})
 	dns := core["dns"].(Object)
-	dns["servers"].([]Object)[0] = Object{"type": "hosts", "tag": "real", "predefined": Object{
-		"games.example.test": "203.0.113.90", "plain.example.test": "198.51.100.8", "child.auth.example.test": "203.0.113.93", "notcdn.example.test": "203.0.113.91", "child.voice.example.test": "203.0.113.92"}}
+	dns["servers"] = dns["servers"].([]Object)[:1]
+	dns["hosts"] = Object{
+		"games.example.test": "203.0.113.90", "plain.example.test": "198.51.100.8", "child.auth.example.test": "203.0.113.93", "notcdn.example.test": "203.0.113.91", "child.voice.example.test": "203.0.113.92"}
 	for _, i := range core["inbounds"].([]Object) {
-		if i["listen"] != host || i["type"] == "tun" {
+		if i["listen"] != host || i["protocol"] == "tun" {
 			t.Fatal("unsafe test")
 		}
 	}
@@ -136,11 +135,12 @@ func TestCoreLoopback(t *testing.T) {
 	resolver := net.Resolver{PreferGo: true, Dial: func(ctx context.Context, n, _ string) (net.Conn, error) {
 		return new(net.Dialer).DialContext(ctx, n, host+":15353")
 	}}
+	var fake netip.Addr
 	for _, tc := range []struct {
 		name, network, want string
 		hit                 bool
 	}{
-		{"voice.example.test", "ip4", "192.0.2.2/32", true}, {"voice.example.test", "ip6", Fake6, true},
+		{"voice.example.test", "ip4", Fake4, true}, {"voice.example.test", "ip6", Fake6, true},
 		{"a.games.example.test", "ip4", Fake4, true}, {"games.example.test", "ip4", "203.0.113.90/32", false},
 		{"cdn.example.test", "ip4", Fake4, true}, {"a.cdn.example.test", "ip4", Fake4, true},
 		{"notcdn.example.test", "ip4", "203.0.113.91/32", false}, {"child.voice.example.test", "ip4", "203.0.113.92/32", false},
@@ -151,27 +151,65 @@ func TestCoreLoopback(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		ips, e := resolver.LookupNetIP(ctx, tc.network, tc.name+".")
 		cancel()
-		t.Log(tc.name, ips)
+		if tc.name == "voice.example.test" && tc.network == "ip4" && len(ips) == 1 {
+			fake = ips[0].Unmap()
+		}
 		if e != nil || len(ips) != 1 || !netip.MustParsePrefix(tc.want).Contains(ips[0].Unmap()) || p.Routes.Contains(ips[0].Unmap()) != tc.hit {
 			t.Errorf("%+v => %v %v", tc, ips, e)
 		}
 	}
-	for _, n := range []string{"tcp4", "udp4"} {
-		c, e := net.DialTimeout(n, host+":15354", time.Second)
+	if !netip.MustParsePrefix(Fake4).Contains(fake) {
+		t.Fatal("missing FakeIP")
+	}
+	addr := append([]byte{1}, fake.AsSlice()...)
+	addr = append(addr, byte(port>>8), byte(port))
+	for _, command := range []byte{1, 3} {
+		ctl, e := net.DialTimeout("tcp4", host+":15354", time.Second)
 		if e != nil {
 			t.Fatal(e)
 		}
-		c.SetDeadline(time.Now().Add(3 * time.Second))
-		msg := fmt.Sprintf("probe/%s", n)
-		if _, e = c.Write([]byte(msg)); e != nil {
+		defer ctl.Close()
+		ctl.SetDeadline(time.Now().Add(4 * time.Second))
+		if _, e = ctl.Write([]byte{5, 1, 0}); e != nil {
 			t.Fatal(e)
 		}
-		b := make([]byte, len(msg))
-		_, e = io.ReadFull(c, b)
-		c.Close()
-		if e != nil || string(b) != msg {
-			t.Fatalf("%s echo: %v %q", n, e, b)
+		var reply [10]byte
+		if _, e = io.ReadFull(ctl, reply[:2]); e != nil || reply[0] != 5 || reply[1] != 0 {
+			t.Fatal(e, reply)
 		}
-		t.Log(n, "SOCKS echo OK")
+		target := addr
+		if command == 3 {
+			target = []byte{1, 0, 0, 0, 0, 0, 0}
+		}
+		if _, e = ctl.Write(append([]byte{5, command, 0}, target...)); e != nil {
+			t.Fatal(e)
+		}
+		if _, e = io.ReadFull(ctl, reply[:]); e != nil || reply[1] != 0 || reply[3] != 1 {
+			t.Fatal(e, reply)
+		}
+		msg := []byte("loopback echo")
+		if command == 1 {
+			if _, e = ctl.Write(msg); e != nil {
+				t.Fatal(e)
+			}
+			buf := make([]byte, len(msg))
+			if _, e = io.ReadFull(ctl, buf); e != nil || !bytes.Equal(buf, msg) {
+				t.Fatal("TCP", e)
+			}
+		} else {
+			conn, e := net.DialTimeout("udp4", fmt.Sprintf("%s:%d", host, int(reply[8])*256+int(reply[9])), time.Second)
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer conn.Close()
+			conn.SetDeadline(time.Now().Add(4 * time.Second))
+			if _, e = conn.Write(append(append([]byte{0, 0, 0}, addr...), msg...)); e != nil {
+				t.Fatal(e)
+			}
+			var buf [512]byte
+			if n, e := conn.Read(buf[:]); e != nil || n < 10 || !bytes.HasSuffix(buf[:n], msg) {
+				t.Fatal("UDP", n, e)
+			}
+		}
 	}
 }

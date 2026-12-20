@@ -3,41 +3,22 @@ package main
 import (
 	"testing"
 	"time"
-	"zakopw/internal/policy"
 )
 
-func TestTrafficIsolation(t *testing.T) {
+func TestProxyTotalsWithBypass(t *testing.T) {
+	var m trafficMeter
 	now := time.Now()
-	m := meterFor(policy.Plan{Config: policy.Config{Rules: []policy.Rule{{Action: "direct"}}}})
-	a := coreFlow{ID: "first", Chains: []string{"upstream"}, Download: 16000}
-	a.Metadata.Type = "tun/capture"
-	b := a
-	b.ID = "closed"
-	b.Upload = 3000000
-	if m.sample(&coreStats{Connections: []coreFlow{a, b}}, now) != (bytePair{}) {
-		t.Fatal("pre-existing traffic")
+	s := &coreStats{DownloadTotal: 100, UploadTotal: 200}
+	if got := m.sample(s, now); got != (bytePair{}) {
+		t.Fatal(got)
 	}
-	a.Download += 400
-	b.ID = "new"
-	b.Upload = 80
-	b.Download = 10
-	direct := b
-	direct.ID = "direct"
-	direct.Chains = []string{"bypass"}
-	direct.Download = 100000
-	dns := a
-	dns.ID = "dns"
-	dns.Metadata.Type = "direct/lab-dns"
-	s := &coreStats{DownloadTotal: 900000, UploadTotal: 600000, Connections: []coreFlow{a, b, direct, dns}}
-	if d := m.sample(s, now.Add(time.Second*2)); d != (bytePair{205, 40}) {
-		t.Fatal(d)
+	s.DownloadTotal += 8192
+	s.UploadTotal += 2048
+	if got := m.sample(s, now.Add(2*time.Second)); got != (bytePair{4096, 1024}) {
+		t.Fatal(got)
 	}
-	m = meterFor(policy.Plan{})
-	if m.sample(s, now) != (bytePair{}) {
-		t.Fatal("session reset")
-	}
-	s.DownloadTotal += 111
-	if d := m.sample(s, now.Add(time.Second)); d != (bytePair{111, 0}) {
-		t.Fatal(d)
+	s.DownloadTotal, s.UploadTotal = 1, 2
+	if got := m.sample(s, now.Add(3*time.Second)); got != (bytePair{}) {
+		t.Fatal(got)
 	}
 }

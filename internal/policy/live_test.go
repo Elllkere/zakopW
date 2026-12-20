@@ -13,10 +13,10 @@ func TestApplicationList(t *testing.T) {
 	if e != nil || !p.WFP() || !slices.Equal(p.Apps(), c.Processes) {
 		t.Fatal(p, e)
 	}
-	if p.SystemDNSCore()["inbounds"].([]Object)[0]["udp_mapping"] != "address_and_port_dependent" {
-		t.Fatal("UDP address reuse")
+	if p.testCore(53)["inbounds"].([]Object)[0]["protocol"] != "tun" {
+		t.Fatal("missing TUN")
 	}
-	for _, apps := range [][]string{{a, "c:\\lab\\ONE.EXE"}, {a, "C:\\app\\sing-box.exe"}, {""}, {a, "C:\\b\r\n.exe"}, make([]string, 33)} {
+	for _, apps := range [][]string{{a, "c:\\lab\\ONE.EXE"}, {a, "C:\\app\\XrAy.Exe"}, {""}, {a, "C:\\b\r\n.exe"}, make([]string, 33)} {
 		c.Processes = apps
 		if _, e := Compile(c); e == nil {
 			t.Fatalf("accepted %q", apps)
@@ -44,14 +44,14 @@ func TestLiveEmpty(t *testing.T) {
 	if e != nil || len(p.Routes) != 2 || len(p.Apps()) != 0 || len(p.DNSNamespaces()) != 0 {
 		t.Fatal(p, e)
 	}
-	_, first := p.DomainSet()
+	first := p.DomainMarker()
 	c.Domains = []string{"*.games.example.test"}
 	p, e = Compile(c)
 	if e != nil {
 		t.Fatal(e)
 	}
-	set, second := p.DomainSet()
-	if first == second || !slices.Equal(set["rules"].([]Object)[0]["domain_suffix"].([]string), []string{".games.example.test"}) {
+	set, second := p.XrayDomains(), p.DomainMarker()
+	if first == second || !slices.Equal(set, []string{`regexp:^.+[.]games\.example\.test$`}) {
 		t.Fatal(set)
 	}
 }

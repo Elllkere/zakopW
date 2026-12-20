@@ -23,12 +23,6 @@ function Initialize-SystemDNS {
 }
 function Test-DNSPhase($phase,$adapter){
     Assert-Link $adapter $phase
-    for($i=0;$i -lt 50;$i++){
-        $last=Get-Content tun.err |Where-Object {$_ -like '*network: updated default interface*'}|Select-Object -Last 1
-        if($last -like "*, index $($adapter.ifIndex)"){break}
-        Start-Sleep -Milliseconds 100
-    }
-    if($i -eq 50){throw "Core interface mismatch $phase"}
     Start-Sleep -Milliseconds 300
     if($ctl.HasExited -or $core.HasExited -or $helper.HasExited){throw "Lost component $phase"}
     Record-Hybrid "SESSION $phase $($ctl.Id)/$($helper.Id)/$($core.Id)"

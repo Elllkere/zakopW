@@ -9,43 +9,88 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"zakopw/internal/desk"
+	"zakopw/internal/driver"
+	"zakopw/internal/layout"
 	"zakopw/internal/policy"
 	"zakopw/internal/profiles"
+	"zakopw/internal/routes"
 )
 
 type App struct {
-	ctx  context.Context
-	root string
-	mu   sync.Mutex
+	formats                                          profiles.Formats
+	siteChecks                                       atomic.Int32
+	locating                                         atomic.Bool
+	probes                                           probeState
+	ctx                                              context.Context
+	root                                             string
+	mu                                               sync.Mutex
+	english, hideOnClose, exiting, allowQuit, wanted atomic.Bool
+	recovery                                         recoveryPlan
+	tray                                             trayWindow
+	beforeConnect                                    bool
+	cancelRefresh                                    context.CancelFunc
+	manualRefresh                                    bool
+	nextCheck                                        time.Time
+	scheduleClock                                    func() time.Time
+	revision                                         atomic.Uint32
+	waitPhase                                        atomic.Value // localized in the UI, never raw service or network details
 }
 type Rules []policy.Rule
+type routing struct {
+	Mode string             `json:"mode"`
+	DNS  policy.DNSSettings `json:"dns,omitzero"`
+}
 type Snapshot struct {
-	Rules   Rules
-	Entries []profiles.Entry
-	State   string
+	Edition  string
+	DNS      policy.DNSSettings
+	Mode     string
+	Rules    Rules
+	Entries  []profiles.Entry
+	Groups   []profiles.Group
+	State    string
+	Revision uint32
 }
 
 func (a *App) entries() ([]profiles.Entry, error) {
+	items, _, err := a.catalogView()
+	return items, err
+}
+func (a *App) catalogView() ([]profiles.Entry, []profiles.Group, error) {
 	path := desk.DB(a.root)
 	if _, e := os.Stat(path); os.IsNotExist(e) {
-		return []profiles.Entry{}, nil
+		return []profiles.Entry{}, []profiles.Group{}, nil
 	}
-	list, e := profiles.List(path)
+	list, groups, e := profiles.ListGroups(path)
 	if e != nil {
-		return nil, errors.New("Не удалось открыть каталог подключений.")
+		return nil, nil, errors.New("Не удалось открыть каталог подключений.")
 	}
-	return list, nil
+	return list, groups, nil
 }
 func (a *App) rules() (Rules, error) {
-	data, e := os.ReadFile(desk.Rules(a.root))
+	return a.readRules(nil)
+}
+func (a *App) readRules(opts *routing) (Rules, error) {
+	if opts != nil {
+		*opts = routing{Mode: "selective"}
+	}
+	cfg, e := desk.ReadRouting(desk.Rules(a.root))
 	if os.IsNotExist(e) {
 		return Rules{}, nil
 	}
-	var cfg policy.Config
-	if e != nil || json.Unmarshal(data, &cfg) != nil {
-		return nil, errors.New("Не удалось прочитать правила. Проверьте rules.json.")
+	if e != nil {
+		return nil, e
+	}
+	if cfg.Mode != "" && cfg.Mode != "selective" && cfg.Mode != "global" {
+		return nil, invalidMode
+	}
+	if opts != nil {
+		opts.DNS = cfg.DNS
+		if cfg.Mode != "" {
+			opts.Mode = cfg.Mode
+		}
 	}
 	if e = cfg.UpgradeDomains(); e != nil {
 		return nil, e
@@ -81,27 +126,99 @@ func (a *App) Load() (Snapshot, error) {
 	defer a.mu.Unlock()
 	var s Snapshot
 	var e error
-	if s.Rules, e = a.rules(); e != nil {
+	var opts routing
+	if s.Rules, e = a.readRules(&opts); e != nil {
 		return s, e
 	}
-	if s.Entries, e = a.entries(); e != nil {
+	s.Mode, s.DNS = opts.Mode, opts.DNS
+	if s.Entries, s.Groups, e = a.catalogView(); e != nil {
 		return s, e
+	}
+	switch {
+	case layout.Portable:
+		s.Edition = "Portable"
+	case layout.Pilot:
+		s.Edition = "Pilot"
+	default:
+		s.Edition = "Lab"
 	}
 	s.State = a.Status()
+	a.tray.update(s.State, s.Mode)
+	s.Revision = a.Revision()
 	return s, nil
+}
+func (a *App) Revision() uint32 { return a.revision.Load() }
+func (a *App) WaitPhase() string {
+	phase, _ := a.waitPhase.Load().(string)
+	return phase
 }
 func (a *App) Status() string {
 	state, _ := desk.Send("status")
+	if state != "connected" && a.wanted.Load() {
+		return "waiting"
+	}
 	return state
+}
+func (a *App) apply(action string) (string, error) {
+	var mode string
+	state, err := desk.Apply(action, func() (*desk.Activation, error) {
+		s, e := profiles.Active(desk.DB(a.root))
+		if e != nil {
+			return nil, e
+		}
+		var opts routing
+		r, e := a.readRules(&opts)
+		if e != nil {
+			return nil, e
+		}
+		mode = opts.Mode
+		s.Label, s.ID = "", ""
+		if opts.Mode == "global" {
+			r = Rules{}
+		}
+		return &desk.Activation{Mode: opts.Mode, DNS: opts.DNS.Active(), Server: s, Rules: r}, nil
+	})
+	if err == nil {
+		a.tray.update(state, mode)
+	}
+	return state, err
 }
 func (a *App) Control(action string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.exiting.Load() {
+		return unavailable
+	}
+	a.cancelScheduled()
+	a.beforeConnect = false
+	a.waitPhase.Store("")
+	var saveError error
+	if action == "disconnect" {
+		saveError = a.rememberSession(false)
+		pending := a.wanted.Swap(false)
+		a.recovery = recoveryPlan{}
+		if pending && a.Status() == "offline" {
+			return saveError
+		}
+	}
+	err := a.controlLocked(action)
+	if err != nil && action == "disconnect" && a.Status() == "connected" {
+		a.wanted.Store(true)
+		_ = a.rememberSession(true)
+	}
+	if err == nil && action != "disconnect" {
+		a.wanted.Store(true)
+		a.recovery = recoveryPlan{path: networkPath()}
+		return a.rememberSession(true)
+	}
+	return errors.Join(err, saveError)
+}
+func (a *App) controlLocked(action string) error {
 	if action != "connect" && action != "disconnect" && action != "reload" {
 		return errors.New("Неизвестная команда.")
 	}
 	if action == "connect" {
-		if a.Status() == desk.Offline {
+		if state, _ := desk.Send("status"); state == desk.Offline {
 			return unavailable
 		}
 		if _, e := os.Stat(desk.Rules(a.root)); os.IsNotExist(e) {
@@ -110,9 +227,19 @@ func (a *App) Control(action string) error {
 			}
 		}
 	}
-	state, e := desk.Send(action)
+	state, e := a.apply(action)
 	if state == desk.Offline {
 		return unavailable
+	}
+	switch e {
+	case driver.Missing:
+		return errors.New("Драйвер WFP не установлен.")
+	case driver.Inactive:
+		return errors.New("Драйвер WFP остановлен. Проверьте состояние ProtonVPNCallout.")
+	case driver.Mismatch:
+		return errors.New("Версия или путь драйвера WFP отличаются от проверенных. Подключение отменено.")
+	case driver.Unverified:
+		return errors.New("Не удалось проверить драйвер WFP. Подключение отменено.")
 	}
 	if e != nil {
 		return errors.New("Клиент отклонил команду. Проверьте подключение и пути к приложениям.")
@@ -120,10 +247,24 @@ func (a *App) Control(action string) error {
 	return nil
 }
 
-var unavailable = errors.New("Сетевой клиент недоступен. Подключение включено только в тестовой VM.")
+var unavailable = errors.New("Сетевой клиент недоступен. Проверьте службу zakopW Network.")
 var sourcePattern = regexp.MustCompile("^[a-zA-Z0-9_-]{1,64}$")
 
 func (a *App) Catalog(action, name, value string) error {
+	return a.catalog(action, name, value, false, 0, "")
+}
+
+func (a *App) ImportInto(name, raw, group string) error {
+	return a.catalog("import", name, raw, false, 0, group)
+}
+func (a *App) Subscription(name, address, original string, follow bool, hours int, group string) error {
+	if original != "" {
+		return a.catalog("schedule", original, name, follow, hours, group)
+	}
+	return a.catalog("subscribe", name, address, follow, hours, group)
+}
+
+func (a *App) catalog(action, name, value string, follow bool, hours int, group string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	path := desk.DB(a.root)
@@ -132,7 +273,7 @@ func (a *App) Catalog(action, name, value string) error {
 		return e
 	}
 	if action == "import" || action == "subscribe" {
-		if !sourcePattern.MatchString(name) {
+		if action == "import" && !sourcePattern.MatchString(name) {
 			return errors.New("Для имени используйте латиницу, цифры, дефис или подчёркивание.")
 		}
 		for _, s := range list {
@@ -141,24 +282,90 @@ func (a *App) Catalog(action, name, value string) error {
 			}
 		}
 	}
-	if action == "select" && a.Status() == "connected" {
-		return errors.New("Перед сменой подключения отключитесь.")
+	if action == "select" {
+		if a.exiting.Load() {
+			return unavailable
+		}
+		state := a.Status()
+		if state == "waiting" || (state == "connected" && name == "none") {
+			return errors.New("Нельзя снять выбор или сменить сервер во время восстановления.")
+		}
+		if state == "connected" {
+			a.cancelScheduled()
+			for _, item := range list {
+				if item.Selected && item.ID == name {
+					return nil
+				}
+			}
+			return a.switchLocked(name)
+		}
 	}
+	if (action == "subscribe" && !profiles.ValidSubscriptionName(name)) || (action == "schedule" && !profiles.ValidSubscriptionName(value)) {
+		return errors.New("Проверьте название подписки. Допустимо до 64 символов.")
+	}
+	if action == "refresh" && (a.manualRefresh || a.exiting.Load()) {
+		return errors.New("Дождитесь завершения обновления.")
+	}
+	a.cancelScheduled()
 	ctx, cancel := context.WithTimeout(a.ctx, 30*time.Second)
 	defer cancel()
 	switch action {
 	case "import":
-		e = profiles.Import(path, name, []byte(value))
+		e = a.formats.ImportInto(path, name, []byte(value), group)
 	case "subscribe":
-		e = profiles.Subscribe(ctx, path, name, strings.TrimSpace(value))
+		e = a.formats.SubscribeWithSchedule(ctx, path, name, strings.TrimSpace(value), follow, hours, group)
+	case "schedule":
+		e = profiles.EditSubscription(path, name, value, follow, hours, group)
 	case "refresh":
-		e = profiles.Refresh(ctx, path, name)
+		// The live session uses its own snapshot. Update only the catalog,
+		// allowing tray disconnects and recovery during the HTTPS request.
+		a.manualRefresh = true
+		a.mu.Unlock()
+		commit := a.formats.PrepareRefresh(ctx, path, name, time.Time{})
+		a.mu.Lock()
+		a.manualRefresh = false
+		if a.exiting.Load() {
+			cancel()
+		}
+		e = commit()
+	case "group":
+		e = profiles.EditGroup(path, name, value)
+	case "purgeGroup":
+		if name == "" {
+			return profiles.ErrGroup
+		}
+		return a.removeMatchingLocked(list, func(row profiles.Entry) bool { return row.Group == name }, func() error { return profiles.RemoveGroup(path, name, true) })
+	case "ungroup":
+		e = profiles.DeleteGroup(path, name)
+	case "move":
+		e = profiles.Move(path, name, value)
 	case "remove":
-		e = profiles.Remove(path, name)
+		return a.removeLocked(name, list)
 	case "select":
 		e = profiles.Select(path, name)
 	default:
 		return errors.New("Неизвестная команда.")
+	}
+	if e == nil || errors.Is(e, profiles.ErrSubscriptionRateLimit) {
+		a.revision.Add(1)
+	}
+	if errors.Is(e, profiles.ErrSourceTaken) {
+		return errors.New("Это имя уже занято.")
+	}
+	if errors.Is(e, profiles.ErrGroup) {
+		return errors.New("Проверьте название группы. Оно должно быть уникальным и не длиннее 64 символов.")
+	}
+	if errors.Is(e, profiles.ErrSubscriptionRateLimit) {
+		return errors.New("Сервер подписки ограничил частоту запросов (HTTP 429). Повторите попытку позже.")
+	}
+	if errors.Is(e, profiles.ErrSubscriptionTLS) {
+		return errors.New("Не удалось проверить сертификат подписки. Проверьте дату и время Windows.")
+	}
+	if errors.Is(e, profiles.ErrSubscriptionTimeout) {
+		return errors.New("Сервер подписки не ответил вовремя. Повторите попытку.")
+	}
+	if errors.Is(e, profiles.ErrSubscriptionFormat) {
+		return errors.New("Не удалось прочитать список подключений. Проверьте формат подписки и размер списка.")
 	}
 	if e != nil {
 		return errors.New("Не удалось изменить каталог. Проверьте ссылку и выбор активного подключения.")
@@ -167,12 +374,23 @@ func (a *App) Catalog(action, name, value string) error {
 }
 
 func (a *App) Validate(r Rules) error {
+	var opts routing
+	if _, e := a.readRules(&opts); e != nil {
+		return e
+	}
+	return a.validateRules(r, opts.DNS)
+}
+
+func (a *App) validateRules(r Rules, settings policy.DNSSettings) error {
 	if r == nil {
 		return errors.New("Неполный список правил.")
 	}
-	// The guest DNS forwarder is excluded from capture. The actual upstream
-	// is pinned and checked again by clientPlan on connect and reload.
-	dns := netip.MustParseAddr("10.0.2.3")
+	// Offline editing uses a validation placeholder only. The service
+	// resolves both endpoints again before activating the policy.
+	dns := routes.Uplink().Resolver
+	if !dns.IsValid() {
+		dns = netip.MustParseAddr("192.0.0.8")
+	}
 	peer := dns
 	list, e := a.entries()
 	if e != nil {
@@ -185,7 +403,7 @@ func (a *App) Validate(r Rules) error {
 			}
 		}
 	}
-	p, e := policy.Compile(policy.Config{Mode: "selective", Resolver: dns, Server: netip.AddrPortFrom(peer, 443), Rules: r})
+	p, e := policy.Compile(policy.Config{DNS: settings, Mode: "selective", Resolver: dns, Server: netip.AddrPortFrom(peer, 443), Rules: r})
 	if e != nil {
 		return e
 	}
@@ -194,16 +412,32 @@ func (a *App) Validate(r Rules) error {
 	}
 	return nil
 }
-func (a *App) store(r Rules) error {
-	if e := a.Validate(r); e != nil {
+func (a *App) store(r Rules) error { return a.storeProfile(routing{Mode: "selective"}, r) }
+
+var invalidMode = errors.New("Неизвестный режим работы.")
+
+func (a *App) storeProfile(opts routing, r Rules) error {
+	if opts.Mode != "global" && opts.Mode != "selective" {
+		return invalidMode
+	}
+	if e := a.validateRules(r, opts.DNS); e != nil {
 		return e
 	}
+	var protected []byte
+	if len(opts.DNS.Custom) > 0 {
+		blob, e := desk.SealDNS(opts.DNS)
+		if e != nil {
+			return e
+		}
+		protected = blob
+		opts.DNS = policy.DNSSettings{}
+	}
 	b, e := json.MarshalIndent(struct {
-		Mode     string `json:"mode"`
-		Resolver string `json:"resolver"`
-		Syntax   string `json:"domain_syntax"`
-		Rules    Rules  `json:"rules"`
-	}{"selective", "10.0.2.3", policy.DomainSyntax, r}, "", "  ")
+		routing
+		Protected []byte `json:"dns_protected,omitempty"`
+		Syntax    string `json:"domain_syntax"`
+		Rules     Rules  `json:"rules"`
+	}{opts, protected, policy.DomainSyntax, r}, "", "  ")
 	if e != nil {
 		return e
 	}
@@ -225,16 +459,60 @@ func (a *App) store(r Rules) error {
 func (a *App) Save(r Rules) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	state := a.Status()
-	if e := a.store(r); e != nil {
+	var opts routing
+	if a.exiting.Load() {
+		return unavailable
+	}
+	old, e := a.readRules(&opts)
+	if e != nil {
 		return e
 	}
-	if state == "connected" {
-		if _, e := desk.Send("reload"); e != nil {
-			return errors.New("Правила записаны, но применить их не удалось. Проверьте подключение и повторите Reload.")
-		}
-	}
-	return nil
+	return a.commitRouting(opts, old, opts, r, true)
 }
 
 func (a *App) Traffic() (desk.Rate, error) { return desk.Traffic() }
+
+func (a *App) SetMode(mode string) error {
+	return a.changeRouting(func(opts *routing) { opts.Mode = mode })
+}
+func (a *App) ValidateDNS(settings policy.DNSSettings) error { return settings.Validate() }
+func (a *App) SetDNS(settings policy.DNSSettings) error {
+	return a.changeRouting(func(opts *routing) { opts.DNS = settings })
+}
+
+func (a *App) changeRouting(edit func(*routing)) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.exiting.Load() {
+		return unavailable
+	}
+	var previous routing
+	r, err := a.readRules(&previous)
+	if err != nil {
+		return err
+	}
+	opts := previous
+	edit(&opts)
+	return a.commitRouting(previous, r, opts, r, false)
+}
+
+// Called under a.mu. Imports and live changes share the same restart and rollback.
+func (a *App) commitRouting(previous routing, old Rules, opts routing, r Rules, rulesChanged bool) error {
+	if !rulesChanged && opts.Mode == previous.Mode && opts.DNS.Equal(previous.DNS) {
+		return nil
+	}
+	connected := ((rulesChanged && opts.Mode == "selective") || opts.Mode != previous.Mode || !opts.DNS.Active().Equal(previous.DNS.Active())) && a.Status() == "connected"
+	if err := a.storeProfile(opts, r); err != nil {
+		return err
+	}
+	if connected {
+		if err := a.controlLocked("reload"); err != nil {
+			if rollback := a.storeProfile(previous, old); rollback != nil {
+				return errors.Join(err, rollback)
+			}
+			return err
+		}
+	}
+	a.revision.Add(1)
+	return nil
+}

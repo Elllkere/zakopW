@@ -12,20 +12,25 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
 	"time"
+	"zakopw/internal/layout"
 
 	"golang.org/x/sys/windows"
 
 	"zakopw/internal/desk"
 	"zakopw/internal/dnsmanager"
+	"zakopw/internal/driver"
 	"zakopw/internal/policy"
 	"zakopw/internal/routes"
 )
 
-func runClient(path, catalog string) error {
-	return runController(path, catalog, false)
-}
 func runController(path, catalog string, desktop bool) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	return controller(ctx, path, catalog, desktop, nil, "")
+}
+func controller(ctx context.Context, path, catalog string, desktop bool, service *desk.Service, product string) error {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return err
@@ -48,36 +53,94 @@ func runController(path, catalog string, desktop bool) error {
 	if err = waitPreviousSession(); err != nil {
 		return fmt.Errorf("startup recovery: %w", err)
 	}
-	const runtimeDir = "C:\\Lab\\client-runtime"
+	// Only after the old WFP helpers have released their handles can a
+	// restarted MSI controller unload a driver left by a crashed session.
+	if product != "" {
+		if layout.Portable {
+			// Reconcile only an abandoned package carrying this product's marker.
+			if err = driver.SessionPackage(product, false); err != nil {
+				return err
+			}
+		} else if err = driver.StopOwned(product); err != nil {
+			return err
+		}
+	}
+	runtimeDir := layout.Runtime()
 	if err = os.MkdirAll(runtimeDir, 0700); err != nil {
 		return err
 	}
 	if err = os.Chdir(runtimeDir); err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
 	run := func(input io.Reader, out io.Writer) error {
 		return clientLoop(ctx, input, out, func() (policy.Plan, error) {
-			p, err := clientPlan(ctx, abs, catalog)
+			var p policy.Plan
+			var err error
+			if service != nil {
+				p, err = servicePlan(ctx, service.Take())
+			} else if desktop {
+				dns := routes.Uplink().Resolver
+				if !dns.IsValid() {
+					return p, fmt.Errorf("no active DNS server")
+				}
+				p, err = profilePlan(ctx, abs, catalog, dns)
+			} else {
+				p, err = labProfile(ctx, abs, catalog)
+			}
+			if err != nil {
+				return p, err
+			}
+			// The interactive voice lab needs the same Global path with
+			// local-only counters. Keep the CLI gate closed on ordinary hosts.
+			if p.Mode == "global" && (service != nil || desktop || (desk.Guest() && os.Getenv("ZAKOPW_LAB_STATS") == "1" && p.Proxy != nil)) {
+				p.IPv4OnlyUplink = routes.Uplink().IPv4Only
+				return p, nil
+			}
+			if layout.Portable {
+				// Reload validates the new plan while the old session may still be using WFP.
+				// Installation is deferred until the previous session has released its lease.
+				if product == "" {
+					return p, driver.Unverified
+				}
+			} else if product != "" {
+				err = driver.ValidateOwned(product)
+			} else {
+				err = driver.Check()
+			}
 			if err != nil {
 				return p, err
 			}
 			if p.Mode != "selective" || !p.WFP() {
 				return p, fmt.Errorf("require selective WFP profile")
 			}
-			p = preloadApps(p, appCachePath(), installedPaths)
+			p = preloadApps(p, cacheFor(ctx), lookupFor(ctx))
 			if p, err = discoverApps(p); err != nil {
 				return p, err
 			}
 			if err = validateApps(p); err != nil {
 				return p, err
 			}
-			rememberApps(p, appCachePath())
+			rememberApps(p, cacheFor(ctx))
 			return p.LiveDNS()
-		}, func(ctx context.Context, p policy.Plan, ready func()) error {
+		}, func(ctx context.Context, p policy.Plan, ready func()) (err error) {
+			if product != "" && p.WFP() {
+				if layout.Portable {
+					if err = driver.SessionPackage(product, true); err != nil {
+						return err
+					}
+					defer func() { err = errors.Join(err, driver.SessionPackage(product, false)) }()
+				}
+				if err = driver.StartOwned(product); err != nil {
+					return err
+				}
+				// runSession returns after all DNS, route, WFP and TUN cleanup.
+				defer func() { err = errors.Join(err, driver.StopOwned(product)) }()
+			}
 			return runSession(ctx, abs, p, ready)
 		})
+	}
+	if service != nil {
+		return service.Serve(ctx, run)
 	}
 	if desktop {
 		return desk.Serve(ctx, run)
@@ -115,14 +178,10 @@ func runSession(parent context.Context, path string, p policy.Plan, ready func()
 	if err = dnsmanager.RecoverGuest(); err != nil {
 		return err
 	}
-	secret, ok := parent.Value(coreSecretKey{}).(string)
-	if !ok || secret == "" {
-		return errors.New("missing session credential")
-	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	defer os.Remove(policy.DomainFile)
-	c, err := startCore(p, secret)
+
+	c, err := startCore(ctx, p)
 	if err != nil {
 		return err
 	}
@@ -152,6 +211,24 @@ func runSession(parent context.Context, path string, p policy.Plan, ready func()
 	if err != nil {
 		return err
 	}
+	if p.Mode == "global" {
+		if err = awaitGlobalDNS(ctx); err != nil {
+			return err
+		}
+		ready()
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-ticker.C:
+				if e := t.CheckGlobal(); e != nil {
+					return e
+				}
+			}
+		}
+	}
 	return watch(ctx, path, p, t, "lab-dns", ready)
 }
 
@@ -176,10 +253,16 @@ func labCounters(out io.Writer, flows []coreFlow) {
 			class = "https"
 		case dst >= 50000 && dst <= 65535:
 			class = "high"
-		case dst == 19304 || dst == 3478:
+		case dst == 19302 || dst == 19304 || dst == 3478:
 			class = "stun"
 		}
-		fmt.Fprintf(out, "FLOW %s %d %s %d %d\n", m.Network, src, class, f.Upload, f.Download)
+		// Different UDP peers can share both the local port and class.
+		// Only the trial's numeric sequence is safe to expose here.
+		suffix := ""
+		if f.serial != 0 {
+			suffix = " " + strconv.FormatUint(f.serial, 10)
+		}
+		fmt.Fprintf(out, "FLOW %s %d %s %d %d%s\n", m.Network, src, class, f.Upload, f.Download, suffix)
 	}
 }
 
@@ -207,6 +290,7 @@ func clientLoop(ctx context.Context, input io.Reader, out io.Writer, read func()
 	var current context.Context
 	var generation int
 	var meter trafficMeter
+
 	reply := func(action string, err error) {
 		state := "disconnected"
 		if done != nil {
@@ -228,11 +312,7 @@ func clientLoop(ctx context.Context, input io.Reader, out io.Writer, read func()
 		return err
 	}
 	connect := func(p policy.Plan) error {
-		token, err := windows.GenerateGUID()
-		if err != nil {
-			return err
-		}
-		active, abort := context.WithCancel(context.WithValue(ctx, coreSecretKey{}, token.String()))
+		active, abort := context.WithCancel(withTrafficSession(ctx))
 		current = active
 		cancel = abort
 		ready := make(chan struct{})
@@ -242,7 +322,7 @@ func clientLoop(ctx context.Context, input io.Reader, out io.Writer, read func()
 		select {
 		case <-ready:
 			generation++
-			meter = meterFor(p)
+			meter = trafficMeter{}
 			return nil
 		case err := <-result:
 			abort()
@@ -272,13 +352,23 @@ func clientLoop(ctx context.Context, input io.Reader, out io.Writer, read func()
 					break
 				}
 				poll, stopPoll := context.WithTimeout(current, 900*time.Millisecond)
-				snapshot, e := coreSnapshot(poll, "")
+				details := os.Getenv("ZAKOPW_LAB_STATS") == "1"
+				snapshot, e := trafficSnapshot(poll, details)
 				stopPoll()
 				if e != nil {
 					err = e
 					break
 				}
 				speed := meter.sample(snapshot, time.Now())
+				// Opt-in guest diagnostics stay on the controller's local
+				// stream. The desktop receives only the aggregate rates.
+				if details {
+					var sample strings.Builder
+					sample.WriteString("BEGIN FLOW\n")
+					labCounters(&sample, snapshot.Connections)
+					sample.WriteString("END FLOW\n")
+					fmt.Fprint(os.Stderr, sample.String())
+				}
 				fmt.Fprintf(out, "OK traffic connected %d %d %d\n", generation, speed.down, speed.up)
 				continue
 			case "lab-stats":
@@ -287,11 +377,12 @@ func clientLoop(ctx context.Context, input io.Reader, out io.Writer, read func()
 					break
 				}
 				poll, stopPoll := context.WithTimeout(current, 2*time.Second)
-				var flows []coreFlow
-				flows, err = coreCall(poll, "")
+				var snapshot *coreStats
+				snapshot, err = trafficSnapshot(poll, true)
 				stopPoll()
 				if err == nil {
-					labCounters(out, flows)
+					fmt.Fprintf(out, "TOTAL %d %d %d\n", snapshot.DownloadTotal, snapshot.UploadTotal, len(snapshot.Connections))
+					labCounters(out, snapshot.Connections)
 				}
 			case "status":
 			case "disconnect":

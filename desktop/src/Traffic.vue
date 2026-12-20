@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { language, t } from './i18n'
 import { ref, computed, watch } from 'vue'
 import { ArrowDown, ArrowUp, Info } from 'lucide-vue-next'
 import Choice from './Choice.vue'
@@ -7,10 +8,13 @@ const props = defineProps<{ connected: boolean }>()
 const span = ref(60),
   data = ref<Rate[]>([]),
   failed = ref(false)
-const series = [
-  { key: 'Down', name: 'Загрузка', icon: ArrowDown, color: 'var(--blue)' },
-  { key: 'Up', name: 'Отдача', icon: ArrowUp, color: 'var(--green)' },
-] as const
+const series = computed(
+  () =>
+    [
+      { key: 'Down', name: t.value.download, icon: ArrowDown, color: 'var(--blue)' },
+      { key: 'Up', name: t.value.upload, icon: ArrowUp, color: 'var(--green)' },
+    ] as const,
+)
 const values = computed(() => data.value.slice(-span.value - 1))
 const peak = computed(() => Math.max(1024, ...values.value.flatMap((p) => [p.Down, p.Up])) * 1.12)
 function curve(k: 'Down' | 'Up') {
@@ -45,13 +49,13 @@ function curve(k: 'Down' | 'Up') {
   return path
 }
 function speed(k: 'Down' | 'Up') {
-  if (!props.connected) return ['0', 'КБ/с']
+  if (!props.connected) return ['0', t.value.kb]
   const n = values.value.at(-1)?.[k]
-  if (n == null || failed.value) return ['—', 'КБ/с']
+  if (n == null || failed.value) return ['—', t.value.kb]
   const exp = n < 1048576 ? 1 : n < 1073741824 ? 2 : 3
   return [
-    (n / 1024 ** exp).toLocaleString('ru-RU', { maximumFractionDigits: 2 }),
-    ['', 'КБ/с', 'МБ/с', 'ГБ/с'][exp],
+    (n / 1024 ** exp).toLocaleString(language.value, { maximumFractionDigits: 2 }),
+    ['', t.value.kb, t.value.mb, t.value.gb][exp],
   ]
 }
 watch(
@@ -96,21 +100,16 @@ watch(
 <template>
   <section class="panel traffic">
     <div class="row">
-      <h3>Активность подключения</h3>
-      <span
-        class="help"
-        tabindex="0"
-        data-tip="Скорость через выбранный прокси. Прямые соединения не учитываются."
-        ><Info :size="15"
-      /></span>
+      <h3>{{ t.activity }}</h3>
+      <span class="help" tabindex="0" :data-tip="t.activityHint"><Info :size="15" /></span>
       <Choice
         class="period push"
-        label="Интервал"
+        :label="t.interval"
         :model-value="span"
         @update:model-value="span = Number($event)"
         :options="[
-          { value: 60, label: '1 мин' },
-          { value: 300, label: '5 мин' },
+          { value: 60, label: t.oneMinute },
+          { value: 300, label: t.fiveMinutes },
         ]"
       />
     </div>
@@ -126,7 +125,7 @@ watch(
       </div>
     </div>
     <div class="chart">
-      <svg viewBox="0 0 600 100" preserveAspectRatio="none" aria-label="Скорость подключения">
+      <svg viewBox="0 0 600 100" preserveAspectRatio="none" :aria-label="t.speed">
         <path
           v-for="n in 4"
           :key="n"
@@ -156,11 +155,12 @@ watch(
           />
         </g>
       </svg>
-      <small v-if="!connected">Нет активного подключения</small
-      ><small v-else-if="failed || !api">Статистика недоступна</small>
+      <small v-if="!connected">{{ t.noActive }}</small
+      ><small v-else-if="failed || !api">{{ t.noStats }}</small>
     </div>
     <div class="axis">
-      <span v-for="n in [4, 3, 2, 1]" :key="n">−{{ (span * n) / 4 }} с</span><span>Сейчас</span>
+      <span v-for="n in [4, 3, 2, 1]" :key="n">−{{ (span * n) / 4 }} {{ t.second }}</span
+      ><span>{{ t.now }}</span>
     </div>
   </section>
 </template>

@@ -7,8 +7,8 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/sagernet/gvisor/pkg/tcpip/link/channel"
-	"github.com/sagernet/gvisor/pkg/tcpip/stack"
+	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
+	"gvisor.dev/gvisor/pkg/tcpip/stack"
 )
 
 // Only two named HTTPS destinations. Guest IPv4/IPv6 aliases are routed

@@ -1,0 +1,16 @@
+diff --git a/app/dispatcher/default.go b/app/dispatcher/default.go
+--- a/app/dispatcher/default.go
++++ b/app/dispatcher/default.go
+@@ -516,4 +516,11 @@
+ 	}
+ 
+-	handler.Dispatch(ctx, link)
++	if trialMeter != nil && inTag == "capture" && handler.Tag() == "upstream" {
++		if in := session.InboundFromContext(ctx); in != nil && in.Name == "tun" {
++			if f := meterLink(trialMeter, link, in.Source, destination); f != nil {
++				defer f.Close()
++			}
++		}
++	}
++	handler.Dispatch(ctx, link)
+ }

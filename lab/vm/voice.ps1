@@ -32,7 +32,8 @@ try{
     $json=& "$root/bin/zakopw.exe" render "$run/guest/discord-vm.json"
     if($LASTEXITCODE){throw 'render failed'}
     $cfg=($json -join [Environment]::NewLine)|ConvertFrom-Json
-    $cfg.inbounds[1].listen_port=53
+    & "$PSScriptRoot/stage-lab.ps1" "$run/guest"
+    $cfg.inbounds[1].port=53
     [IO.File]::WriteAllText("$run/guest/voice.json",($cfg | ConvertTo-Json -Depth 20))
     $audioDriver=if($Audio){'dsound'}else{'none'}
     $tag=Get-Date -Format 'yyyyMMdd-HHmmss'

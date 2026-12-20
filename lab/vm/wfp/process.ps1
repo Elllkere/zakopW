@@ -6,7 +6,7 @@ $com=New-Object System.IO.Ports.SerialPort 'COM1',115200
 $com.Open()
 function Record-ProcessLab([string]$line){$com.WriteLine("$(Get-Date -Format HH:mm:ss) $line");Write-Host $line}
 function Start-ProcessCore($name){
-    Start-Process -FilePath 'C:\Lab\bin\sing-box.exe' -WorkingDirectory C:\Lab -ArgumentList "run -c $name.json" -RedirectStandardError "C:\Lab\$name.err" -RedirectStandardOutput "C:\Lab\$name.out" -WindowStyle Hidden -PassThru
+    Start-Process -FilePath 'C:\Lab\bin\xray.exe' -WorkingDirectory C:\Lab -ArgumentList "run -c $name.json" -RedirectStandardError "C:\Lab\$name.err" -RedirectStandardOutput "C:\Lab\$name.out" -WindowStyle Hidden -PassThru
 }
 function Stop-Selector {
     if($script:selector -and !$script:selector.HasExited){
@@ -37,12 +37,11 @@ function Test-PathPair($name,[switch]$Captured) {
     if(!$Captured -and ($rows -notmatch 'local=(10\.0\.2\.15|0\.0\.0\.0):')){throw "Direct probe redirected $name"}
 }
 function Read-CoreLog {
-    foreach($file in 'tun.err','relay.err'){
+    foreach($file in 'tun.err','tun.out'){
         Get-Content $file -Tail 160 -ErrorAction SilentlyContinue |ForEach-Object {
-            $line=$_ -replace '\x1b\[[0-9;]*m',''
-            if($line -match '\[(\d+) [^\]]*\] (inbound/tun|outbound/socks|outbound/direct)\[[a-z]+\]: [a-z ]*connection (from|to) ([0-9.]+:\d+)' -and !$seen[$line]){
-                $seen[$line]=$true
-                Record-ProcessLab "$file $($Matches[1]) $($Matches[2]) $($Matches[3]) $($Matches[4])"
+            if($_ -match 'from (tcp|udp):172\.31\.254\.1:(\d+) accepted \1:([0-9.]+:\d+) \[capture (?:->|>>|==>) upstream\]' -and !$seen[$_]){
+                $seen[$_]=$true
+                Record-ProcessLab "XRAY $($Matches[1]) $($Matches[2]) $($Matches[3]) upstream"
             }
         }
     }
@@ -76,6 +75,8 @@ try{
     $target=[Net.Dns]::GetHostAddresses('discord.com')|Where-Object AddressFamily -eq InterNetwork|Select-Object -First 1
     if(!$target){throw 'Discord DNS failed'}
     Record-ProcessLab "DHCP DNS target=$target"
+    Copy-Item "$PSScriptRoot\bin\*" C:\Lab\bin -Force
+    Copy-Item "$PSScriptRoot\roots.pem" C:\Lab -Force
     Copy-Item "$PSScriptRoot\*.exe","$PSScriptRoot\*.json" C:\Lab -Force
     Copy-Item .\processprobe.exe .\selected.exe -Force
     Copy-Item .\processprobe.exe .\direct.exe -Force
@@ -92,7 +93,7 @@ try{
     $relay=Start-ProcessCore relay
     $core=Start-ProcessCore tun
     for($i=0;$i -lt 40;$i++){
-        if($core.HasExited -or $relay.HasExited){throw 'sing-box exited'}
+        if($core.HasExited -or $relay.HasExited){throw 'xray exited'}
         $ip=Get-NetIPAddress -AddressFamily IPv4 -IPAddress 172.31.254.1 -ErrorAction SilentlyContinue
         if($ip -and $ip.InterfaceAlias -eq 'ZakopW-Lab'){break}
         Start-Sleep 1
@@ -104,7 +105,7 @@ try{
         $iface=Get-NetIPInterface -InterfaceIndex $ifIndex -AddressFamily IPv4
         Record-ProcessLab "INTERFACE $ifIndex forwarding=$($iface.Forwarding) weak=$($iface.WeakHostSend) ignoreDefault=$($iface.IgnoreDefaultRoutes)"
     }
-    $firewall=New-NetFirewallRule -DisplayName 'ZakopW guest TUN only' -Program 'C:\Lab\bin\sing-box.exe' -Direction Inbound -Action Allow -InterfaceAlias 'ZakopW-Lab' -PolicyStore ActiveStore
+    $firewall=New-NetFirewallRule -DisplayName 'ZakopW guest TUN only' -Program 'C:\Lab\bin\xray.exe' -Direction Inbound -Action Allow -InterfaceAlias 'ZakopW-Lab' -PolicyStore ActiveStore
     $base=Get-NetRoute -InterfaceIndex $nic.ifIndex -DestinationPrefix '0.0.0.0/0'
     if($base.NextHop -ne '10.0.2.2' -or ($base.RouteMetric+$base.InterfaceMetric) -gt 1000){throw 'Unexpected primary route'}
     Record-ProcessLab "PRIMARY if=$($nic.ifIndex) gateway=$($base.NextHop) metric=$($base.RouteMetric) tun=$idx"

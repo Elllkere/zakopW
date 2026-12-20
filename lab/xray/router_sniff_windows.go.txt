@@ -1,0 +1,79 @@
+package dispatcher
+
+import (
+	"context"
+	"net/netip"
+	"time"
+
+	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/session"
+	"github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/features/dns"
+	cache "github.com/xtls/xray-core/internal/zakopwdns"
+)
+
+var routerQueries = make(chan struct{}, 4)
+var routerPool = netip.MustParsePrefix("198.18.0.0/15")
+
+// Neither the local FakeDNS pool nor a router's synthetic address is a
+// meaningful literal at the remote proxy. Leave explicit direct rules alone.
+func unresolvedUDP(dst net.Destination, engine dns.FakeDNSEngine) bool {
+	if dst.Network != net.Network_UDP || !dst.Address.Family().IsIP() {
+		return false
+	}
+	if local, ok := engine.(dns.FakeDNSEngineRev0); ok && local.IsIPInIPPool(dst.Address) {
+		return true
+	}
+	addr, ok := netip.AddrFromSlice(dst.Address.IP())
+	return ok && routerPool.Contains(addr.Unmap())
+}
+
+// A packet such as STUN has no hostname. Only consult the local cache
+// after protocol sniffing failed on an already captured UDP flow. Require
+// a positive, unambiguous forward lookup through the configured resolver.
+func routerUDPName(ctx context.Context) string {
+	in := session.InboundFromContext(ctx)
+	obs := session.OutboundsFromContext(ctx)
+	if in == nil || in.Name != "tun" || in.Tag != "capture" || len(obs) == 0 {
+		return ""
+	}
+	dst := obs[len(obs)-1].Target
+	if dst.Network != net.Network_UDP || !dst.Address.Family().IsIPv4() || dst.Port == 0 {
+		return ""
+	}
+	addr, ok := netip.AddrFromSlice(dst.Address.IP())
+	addr = addr.Unmap()
+	if !ok || !routerPool.Contains(addr) {
+		return ""
+	}
+	instance := core.MustFromContext(ctx)
+	resolver, ok := instance.GetFeature(dns.ClientType()).(dns.Client)
+	if !ok {
+		return ""
+	}
+	select {
+	case routerQueries <- struct{}{}:
+	default:
+		return ""
+	}
+	done := make(chan string, 1)
+	go func() {
+		defer func() { <-routerQueries }()
+		name := cache.CachedName(addr)
+		if name != "" && ctx.Err() == nil {
+			ips, ttl, err := resolver.LookupIP(name, dns.IPOption{IPv4Enable: true})
+			if err == nil && ttl > 0 && len(ips) == 1 && ips[0].Equal(dst.Address.IP()) {
+				done <- name
+				return
+			}
+		}
+		done <- ""
+	}()
+	select {
+	case name := <-done:
+		return name
+	case <-ctx.Done():
+	case <-time.After(850 * time.Millisecond):
+	}
+	return ""
+}

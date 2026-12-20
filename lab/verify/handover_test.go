@@ -28,7 +28,7 @@ func TestHandoverEvidence(t *testing.T) {
 		{"missing gateway accepted", "REFUSED missing-v6", "STARTED missing-v6"},
 		{"unexpected failure", "network changed: no preferred direct route for ::/0", "network error"},
 		{"first UDP lost", "error=<nil>", "error=timeout"},
-		{"missing TUN record", "inbound/tun[capture]: inbound packet connection from", "omitted"},
+		{"missing TUN record", "[capture]: inbound packet connection from", "omitted"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			changed := strings.Replace(log, test.from, test.to, 1)

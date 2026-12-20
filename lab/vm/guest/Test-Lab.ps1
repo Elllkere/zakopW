@@ -45,14 +45,14 @@ try {
     foreach($ip in $targets){ Test-LabEndpoint $ip }
     & .\bin\zakopw.exe render .\examples\vm.json | Set-Content -Encoding ASCII .\bin\vm.json
     if($LASTEXITCODE){throw 'render failed'}
-    & .\bin\sing-box.exe check -c .\bin\vm.json
+    & .\bin\xray.exe run -test -c .\bin\vm.json
     if($LASTEXITCODE){throw 'check failed'}
     $answer=Read-Host 'Start Selective TUN and add temporary routes in the guest? [y/N]'
     if($answer -ne 'y'){return}
-    Write-Host 'Stop the route controller FIRST with Ctrl+C, then sing-box with Ctrl+C.'
-    $core=Start-Process -FilePath C:\Lab\bin\sing-box.exe -ArgumentList 'run','-c','C:\Lab\bin\vm.json' -WorkingDirectory C:\Lab -PassThru
+    Write-Host 'Stop the route controller FIRST with Ctrl+C, then xray with Ctrl+C.'
+    $core=Start-Process -FilePath C:\Lab\bin\xray.exe -ArgumentList 'run','-c','C:\Lab\bin\vm.json' -WorkingDirectory C:\Lab -PassThru
     for($i=0;$i -lt 60;$i++){
-        if($core.HasExited){throw 'sing-box stopped'}
+        if($core.HasExited){throw 'xray stopped'}
         if(Get-NetIPAddress -IPAddress 'fd73:616b:6f70::1' -ErrorAction SilentlyContinue){break}
         Start-Sleep -Seconds 1
     }
@@ -79,7 +79,7 @@ try {
         if(!$ctrl.WaitForExit(30000)){Write-Warning 'Controller still running'}
     }
     if($core -and !$core.HasExited){
-        Read-Host 'Press Ctrl+C in the sing-box window, then Enter here'
+        Read-Host 'Press Ctrl+C in the xray window, then Enter here'
         if(!$core.WaitForExit(30000)){Write-Warning 'Core still running'}
     }
     Stop-Transcript

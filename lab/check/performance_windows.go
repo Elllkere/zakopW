@@ -38,34 +38,32 @@ func perfMode(mode string) error {
 		if e = write("performance.json", p.Config); e != nil {
 			return e
 		}
-		rules, _ := p.DomainSet()
-		if e = write(policy.DomainFile, rules); e != nil {
+		config, e = p.XrayCore(53, true)
+		if e != nil {
 			return e
 		}
-		config = p.SystemDNSCore()
-		secret := os.Getenv("ZAKOPW_CORE_SECRET")
-		if len(secret) != 32 {
-			return fmt.Errorf("no guest secret")
-		}
-		config["experimental"] = policy.Object{"clash_api": policy.Object{"external_controller": "127.0.0.1:19091", "secret": secret}}
 	case "global", "through":
 		global, e := policy.Compile(policy.Config{Mode: "global", Server: p.Server, Resolver: p.Resolver})
 		if e != nil {
 			return e
 		}
-		config = global.Core()
+		config, e = global.XrayCore(53, true)
+		if e != nil {
+			return e
+		}
 		if mode == "through" {
-			config["outbounds"] = append(config["outbounds"].([]policy.Object), policy.Object{"type": "direct", "tag": "plain"})
-			route := config["route"].(policy.Object)
-			route["rules"] = append(route["rules"].([]policy.Object), policy.Object{"ip_cidr": []string{"203.0.113.23/32", "2001:db8:77::23/128"}, "action": "route", "outbound": "plain"})
+			config["outbounds"] = append(config["outbounds"].([]policy.Object), policy.Object{"protocol": "freedom", "tag": "plain"})
+			route := config["routing"].(policy.Object)
+			route["rules"] = append(route["rules"].([]policy.Object), policy.Object{"type": "field", "ip": []string{"203.0.113.23/32", "2001:db8:77::23/128"}, "outboundTag": "plain"})
 		}
 	default:
 		return fmt.Errorf("bad mode")
 	}
+	config["log"].(policy.Object)["loglevel"] = "info"
 	if e = write("perf.json", config); e != nil {
 		return e
 	}
-	core, e := start("bench-core.log", "bin/sing-box.exe", "run", "-c", "perf.json")
+	core, e := start("bench-core.log", "bin/xray.exe", "run", "-c", "perf.json")
 	if e != nil {
 		return e
 	}

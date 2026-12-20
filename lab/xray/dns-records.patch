@@ -1,0 +1,44 @@
+diff --git a/app/dns/nameserver_udp.go b/app/dns/nameserver_udp.go
+--- a/app/dns/nameserver_udp.go
++++ b/app/dns/nameserver_udp.go
+@@ -23,3 +23,4 @@
+ type ClassicNameServer struct {
+ 	sync.RWMutex
++	dispatcher routing.Dispatcher
+ 	cacheController *CacheController
+@@ -46,2 +47,3 @@
+ 	s := &ClassicNameServer{
++		dispatcher: dispatcher,
+ 		cacheController: NewCacheController(strings.ToUpper(address.String()), disableCache, serveStale, serveExpiredTTL),
+diff --git a/app/dns/nameserver_doh.go b/app/dns/nameserver_doh.go
+--- a/app/dns/nameserver_doh.go
++++ b/app/dns/nameserver_doh.go
+@@ -52,2 +52,3 @@
+ 	s.httpClient = &http.Client{
++		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+ 		Transport: &http2.Transport{
+@@ -251,3 +252,3 @@
+-	return io.ReadAll(resp.Body)
++	return io.ReadAll(io.LimitReader(resp.Body, 65536))
+ }
+ 
+diff --git a/proxy/dns/dns.go b/proxy/dns/dns.go
+--- a/proxy/dns/dns.go
++++ b/proxy/dns/dns.go
+@@ -265,2 +265,16 @@
+ 			case RuleAction_Hijack:
++				if qType != dnsmessage.TypeA && qType != dnsmessage.TypeAAAA {
++					if client, ok := h.client.(interface {
++						ExchangeRecord(context.Context, []byte, bool) []byte
++					}); ok {
++						reply := client.ExchangeRecord(ctx, b.Bytes(), srcNetwork == net.Network_TCP)
++						b.Release()
++						if len(reply) != 0 {
++							if err := writer.WriteMessage(buf.FromBytes(reply)); err != nil {
++								return err
++							}
++						}
++						continue
++					}
++				}
+ 				b.Release()

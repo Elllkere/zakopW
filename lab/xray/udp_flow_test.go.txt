@@ -1,0 +1,75 @@
+package tun
+
+import (
+	"testing"
+	"time"
+
+	"github.com/xtls/xray-core/common/buf"
+	"github.com/xtls/xray-core/common/net"
+)
+
+func TestZakopWUDPDestinationIsolation(t *testing.T) {
+	opened := make(chan *udpConn, 10)
+	u := newUdpConnectionHandler(func(c net.Conn, dst net.Destination) {
+		opened <- c.(*udpConn)
+	}, nil)
+	src := net.UDPDestination(net.ParseAddress("172.31.254.1"), 51001)
+	a := net.UDPDestination(net.ParseAddress("203.0.113.1"), 3478)
+	b := net.UDPDestination(net.ParseAddress("192.0.2.9"), 3478)
+	c := net.UDPDestination(b.Address, 19302)
+	open := func(dst net.Destination) *udpConn {
+		t.Helper()
+		u.HandlePacket(src, dst, buf.New())
+		select {
+		case conn := <-opened:
+			if conn.src != src || conn.dst != dst {
+				t.Fatal("wrong endpoint pair")
+			}
+			return conn
+		case <-time.After(time.Second):
+			t.Fatal("peer incorrectly reused the first destination")
+			return nil
+		}
+	}
+	first, second, third := open(a), open(b), open(c)
+	u.HandlePacket(src, a, buf.New())
+	if len(u.udpConns) != 3 || u.udpConns[udpFlowKey{src, a}] != first {
+		t.Fatal("returning to the first peer replaced its session")
+	}
+	// No connection reader runs concurrently in this test. Simulate the
+	// outbound FakeDNS rewrite of packet metadata, then exercise Close.
+	for _, conn := range []*udpConn{first, second, third} {
+		want := 1
+		if conn == first {
+			want = 2
+		}
+		if len(conn.queue.items) != want {
+			t.Fatal("packet reached another peer's queue")
+		}
+		for range want {
+			mb, err := conn.ReadMultiBuffer()
+			if err != nil || len(mb) != 1 || mb[0].UDP == nil || *mb[0].UDP != conn.dst {
+				t.Fatal("destination metadata lost")
+			}
+			if conn == second {
+				mb[0].UDP.Address = net.ParseAddress("example.test")
+			}
+			buf.ReleaseMulti(mb)
+		}
+	}
+	second.Close()
+	if len(u.udpConns) != 2 {
+		t.Fatal("rewrite changed the flow key")
+	}
+	replacement := open(b)
+	second.Close()
+	if len(u.udpConns) != 3 || u.udpConns[udpFlowKey{src, b}] != replacement {
+		t.Fatal("late close lost another session")
+	}
+	for _, conn := range []*udpConn{first, third, replacement} {
+		conn.Close()
+	}
+	if len(u.udpConns) != 0 {
+		t.Fatal("flow leaked")
+	}
+}

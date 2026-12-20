@@ -2,7 +2,12 @@
 import { ref, onMounted, onUnmounted, nextTick, computed, type Component } from 'vue'
 import { Check, ChevronDown } from 'lucide-vue-next'
 type Option = { value: string | number; label: string; icon?: Component }
-const props = defineProps<{ label: string; options: readonly Option[]; modelValue: string | number }>()
+const props = defineProps<{
+  disabled?: boolean
+  label: string
+  options: readonly Option[]
+  modelValue: string | number
+}>()
 const emit = defineEmits<{ 'update:modelValue': [value: string | number] }>()
 const root = ref<HTMLElement>(),
   trigger = ref<HTMLButtonElement>(),
@@ -63,13 +68,13 @@ function selectOption(o: Option) {
       type="button"
       class="trigger"
       ref="trigger"
+      :disabled="disabled"
       :aria-label="label"
       aria-haspopup="listbox"
       :aria-expanded="open"
       @click="open ? close() : show()"
     >
-      <component v-if="current.icon" :is="current.icon" :class="current.value" :size="17" />{{
-        current.label
+      <component v-if="current.icon" :is="current.icon" :class="current.value" :size="17" />{{ current.label
       }}<ChevronDown :size="15" class="push" />
     </button>
     <Transition name="pop"
@@ -77,6 +82,7 @@ function selectOption(o: Option) {
         <button
           type="button"
           role="option"
+          :data-value="o.value"
           v-for="o in options"
           :key="o.value"
           :aria-selected="o === current"

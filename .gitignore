@@ -26,6 +26,7 @@ go.work.sum
 *.cat
 *.msi
 *.msix
+*.wixpdb
 *.test
 *.test.exe
 *.prof
@@ -43,6 +44,15 @@ node_modules/
 /desktop/WebView/
 
 # Local per-user settings, connection sources and keys
+/data/
+/desktop/data/
+zakopW-settings*.json
+preferences.json
+resume.session
+zakopw-nrpt.json
+fakeip[46].bin
+fakeip[46].bin.lock
+.fakeip-*
 .env
 .env.*
 !.env.example
@@ -59,6 +69,7 @@ profiles.json
 connections.json
 rules.json
 exe-paths.json
+exe-S-1-5-21-*.json
 zakopw-domains.json
 *.db
 *.db-*

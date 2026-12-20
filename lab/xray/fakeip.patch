@@ -1,0 +1,107 @@
+diff --git a/app/dns/fakedns/fake.go b/app/dns/fakedns/fake.go
+--- a/app/dns/fakedns/fake.go
++++ b/app/dns/fakedns/fake.go
+@@ -4,12 +4,14 @@
+ 	"context"
+ 	"math"
+ 	"math/big"
++	"net/netip"
+ 	"sync"
+ 	"time"
+ 
+ 	"github.com/xtls/xray-core/common"
+ 	"github.com/xtls/xray-core/common/cache"
+ 	"github.com/xtls/xray-core/common/errors"
+ 	"github.com/xtls/xray-core/common/net"
+ 	"github.com/xtls/xray-core/features/dns"
++	"github.com/xtls/xray-core/internal/zakopwfake"
+ )
+@@ -16,5 +19,6 @@
+ 
+ type Holder struct {
+-	domainToIP cache.Lru
++	domainToIP cache.Lru
++	saved      *fakeip.Store
+ 	ipRange    *net.IPNet
+ 	mu         sync.Mutex
+@@ -50,5 +54,7 @@
+ 
+ func (fkdns *Holder) Close() error {
+-	// nothing to do for now, just wait GC
++	if fkdns.saved != nil {
++		return fkdns.saved.Close()
++	}
+ 	return nil
+ }
+@@ -90,6 +96,7 @@
+ 	}
+ 	fkdns.domainToIP = cache.NewLru(lruSize)
+-	fkdns.ipRange = ipRange
+-	return nil
++	fkdns.ipRange = ipRange
++	fkdns.saved, err = fakeip.Guest(ipPoolCidr, lruSize)
++	return err
+ }
+ 
+@@ -96,5 +103,13 @@
+ // GetFakeIPForDomain checks and generates a fake IP for a domain name
+ func (fkdns *Holder) GetFakeIPForDomain(domain string) []net.Address {
+-	fkdns.mu.Lock()
++	if fkdns.saved != nil {
++		ip, err := fkdns.saved.Assign(domain)
++		if err != nil {
++			errors.LogWarning(context.Background(), "zakopW FakeIP assignment unavailable")
++			return nil
++		}
++		return []net.Address{net.IPAddress(ip.AsSlice())}
++	}
++	fkdns.mu.Lock()
+ 	defer fkdns.mu.Unlock()
+ 	if v, ok := fkdns.domainToIP.Get(domain); ok {
+@@ -132,5 +147,9 @@
+ 		return ""
+ 	}
+-	if k, ok := fkdns.domainToIP.GetKeyFromValue(ip); ok {
++	if fkdns.saved != nil {
++		a, _ := netip.AddrFromSlice(ip.IP())
++		return fkdns.saved.Reverse(a.Unmap())
++	}
++	if k, ok := fkdns.domainToIP.GetKeyFromValue(ip); ok {
+ 		return k.(string)
+ 	}
+diff --git a/app/dns/dns.go b/app/dns/dns.go
+--- a/app/dns/dns.go
++++ b/app/dns/dns.go
+@@ -193,5 +193,18 @@
+ }
+ 
+-// Type implements common.HasType.
++// A saved name reserves its address across edits. Only the current
++// FakeDNS matches can authorize restoring that name to captured traffic.
++func (s *DNS) ZakopFakeMatch(name string) bool {
++	if s.domainMatcher != nil {
++		for _, match := range s.domainMatcher.Match(strings.ToLower(name)) {
++			if s.clients[s.matcherInfos[match].clientIdx].Name() == "FakeDNS" {
++				return true
++			}
++		}
++	}
++	return false
++}
++
++// Type implements common.HasType.
+ func (*DNS) Type() interface{} {
+ 	return dns.ClientType()
+diff --git a/app/dispatcher/fakednssniffer.go b/app/dispatcher/fakednssniffer.go
+--- a/app/dispatcher/fakednssniffer.go
++++ b/app/dispatcher/fakednssniffer.go
+@@ -32,5 +32,8 @@
+ 		if ob.Target.Network == net.Network_TCP || ob.Target.Network == net.Network_UDP {
+ 			domainFromFakeDNS := fakeDNSEngine.GetDomainFromFakeDNS(ob.Target.Address)
+-			if domainFromFakeDNS != "" {
++			if domainFromFakeDNS != "" {
++				if filter, ok := core.MustFromContext(ctx).GetFeature(dns.ClientType()).(interface{ ZakopFakeMatch(string) bool }); ok && !filter.ZakopFakeMatch(domainFromFakeDNS) {
++					return nil, common.ErrNoClue
++				}
+ 				errors.LogInfo(ctx, "fake dns got domain: ", domainFromFakeDNS, " for ip: ", ob.Target.Address.String())
+ 				return &fakeDNSSniffResult{domainName: domainFromFakeDNS}, nil

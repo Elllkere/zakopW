@@ -8,9 +8,22 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
+func TestSubscriptionRateLimit(t *testing.T) {
+	var count atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		count.Add(1)
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+	_, err := fetch(t.Context(), server.Client(), server.URL+"/secret")
+	if err != ErrSubscriptionRateLimit || count.Load() != 1 {
+		t.Fatal("expected redacted 429 without automatic retries")
+	}
+}
 func TestSubscriptionCertificateRejectedWithoutURL(t *testing.T) {
 	server := httptest.NewTLSServer(http.NotFoundHandler())
 	defer server.Close()

@@ -1,0 +1,120 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="zakopW (Network)" Manufacturer="zakopW" Version="0.18.0" Language="1049" Codepage="1251"
+           UpgradeCode="B54640D8-4D0B-49D8-967F-34435836B5D9" Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of zakopW is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="medium" />
+    <Icon Id="app.ico" SourceFile="desktop\assets\zakopW.ico" />
+    <Property Id="ARPPRODUCTICON" Value="app.ico" />
+    <Property Id="ZAKOPW_OWNER" Secure="yes">
+      <RegistrySearch Id="CurrentOwner" Root="HKLM" Key="Software\zakopW\Network" Name="OwnerSID" Type="raw" Bitness="always64" />
+    </Property>
+    <SetProperty Id="ZAKOPW_OWNER" Value="[UserSID]" After="AppSearch" Sequence="both" Condition="NOT ZAKOPW_OWNER" />
+    <Property Id="FOUND_SERVICE">
+      <RegistrySearch Id="ExistingService" Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\ZakopWNetwork" Name="ImagePath" Type="raw" />
+    </Property>
+    <Property Id="FOUND_DRIVER">
+      <RegistrySearch Id="InstalledDriver" Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\ProtonVPNCallout" Name="ImagePath" Type="raw" />
+    </Property>
+    <Launch Condition="Installed OR (VersionNT64 AND NOT Windows9x)" Message="Требуется Windows x64." />
+    <Property Id="PREVIOUS_OWNER" Secure="yes">
+      <RegistrySearch Id="PreviousProduct" Root="HKLM" Key="Software\zakopW\Network" Name="ProductCode" Type="raw" Bitness="always64" />
+    </Property>
+    <Launch Condition="Installed OR NOT FOUND_DRIVER OR (WIX_UPGRADE_DETECTED AND PREVIOUS_OWNER AND WIX_UPGRADE_DETECTED ~= PREVIOUS_OWNER)" Message="ProtonVPNCallout уже установлен. Во избежание конфликта установка остановлена. Существующий драйвер не изменён." />
+    <Launch Condition="Installed OR NOT FOUND_SERVICE OR WIX_UPGRADE_DETECTED" Message="Another ZakopWNetwork service is already registered." />
+    <Property Id="INSTALLFOLDER" Secure="yes" />
+    <Property Id="SAVEDPATH" Secure="yes">
+      <RegistrySearch Id="InstalledPath" Root="HKLM" Key="Software\zakopW\Network" Name="InstallDir" Type="raw" Bitness="always64" />
+    </Property>
+    <SetProperty Id="INSTALLFOLDER" Value="[SAVEDPATH]" Before="CostFinalize" Sequence="both" Condition="SAVEDPATH" />
+    <SetProperty Id="FolderMode" Value="1" After="CostFinalize" Sequence="execute" Condition="Installed AND SAVEDPATH" />
+    <Property Id="FolderMode" Value="0" />
+    <Binary Id="FolderCA" SourceFile="$(var.Payload)\zakop-folder.dll" />
+    <CustomAction Id="RollbackFolder" BinaryRef="FolderCA" DllEntry="PrepareZakopFolder"
+                  Execute="rollback" Impersonate="no" Return="ignore" />
+    <CustomAction Id="CleanupOnUninstall" BinaryRef="FolderCA" DllEntry="PrepareZakopFolder"
+                  Execute="commit" Impersonate="no" Return="check" />
+    <CustomAction Id="SetRollbackData" Property="RollbackFolder" Value="R|[ProductCode]|[INSTALLFOLDER]" />
+    <CustomAction Id="SetCommitData" Property="CleanupOnUninstall" Value="C|[ProductCode]|[INSTALLFOLDER]" />
+    <CustomAction Id="SetFolderData" Property="PrepareZakopFolder" Value="[FolderMode]|[ProductCode]|[INSTALLFOLDER]" />
+    <CustomAction Id="PrepareZakopFolder" BinaryRef="FolderCA" DllEntry="PrepareZakopFolder"
+                  Execute="deferred" Impersonate="no" Return="check" />
+    <InstallExecuteSequence>
+      <Custom Action="SetRollbackData" Before="RollbackFolder" Condition="NOT Installed" />
+      <Custom Action="RollbackFolder" Before="SetFolderData" Condition="NOT Installed" />
+      <Custom Action="SetCommitData" Before="CleanupOnUninstall" Condition="Installed AND REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="CleanupOnUninstall" Before="InstallFinalize" Condition="Installed AND REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="SetFolderData" Before="PrepareZakopFolder" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="PrepareZakopFolder" Before="CreateFolders" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+    </InstallExecuteSequence>
+    <UI>
+      <Error Id="25001" Message="Выберите новую папку на локальном диске NTFS. Родительская папка должна существовать и быть защищена от подмены. Например, [ProgramFiles64Folder]zakopW." />
+      <Error Id="25002" Message="Не удалось безопасно установить драйвер WFP. Этап [2], код [3]. Проверьте, не установлен ли уже Proton VPN." />
+    </UI>
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="zakopW Network">
+        <Component Id="DriverManager" Guid="*">
+          <File Source="$(var.Payload)\zakop-folder.dll" KeyPath="yes" />
+        </Component>
+        <Component Id="Network" Guid="*">
+          <File Id="ServiceExe" Source="$(var.Payload)\zakopw.exe" KeyPath="yes" />
+          <ServiceInstall Id="InstallService" Name="ZakopWNetwork" DisplayName="zakopW Network (Network)"
+             Description="Selective TUN, WFP and DNS Manager for zakopW."
+             Type="ownProcess" Start="auto" ErrorControl="normal" Vital="yes" Arguments="msi-service" />
+          <ServiceControl Id="ControlService" Name="ZakopWNetwork" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+        </Component>
+        <Component Id="Owner" Guid="*">
+          <RegistryValue Root="HKLM" Key="Software\zakopW\Network" Name="PipeVersion" Type="string" Value="v2" />
+          <RegistryValue Root="HKLM" Key="Software\zakopW\Network" Name="Channel" Type="string" Value="portable" />
+          <RegistryValue Root="HKLM" Key="Software\zakopW\Network" Name="OwnerSID" Type="string" Value="[ZAKOPW_OWNER]" KeyPath="yes" />
+          <RegistryValue Root="HKLM" Key="Software\zakopW\Network" Name="ProductCode" Type="string" Value="[ProductCode]" />
+          <RegistryValue Root="HKLM" Key="Software\zakopW\Network" Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" />
+        </Component>
+        <Component Id="Wfp" Guid="*">
+          <File Source="$(var.Payload)\wfp-route.exe" KeyPath="yes" />
+        </Component>
+        <Directory Id="CoreFolder" Name="bin">
+          <Component Id="Core" Guid="*">
+            <File Source="$(var.Payload)\bin\xray.exe" KeyPath="yes" />
+          </Component>
+          <Component Id="Wintun" Guid="*"><File Source="$(var.Payload)\bin\wintun.dll" KeyPath="yes" /></Component>
+          <Component Id="Roots" Guid="*"><File Source="$(var.Payload)\bin\roots.pem" KeyPath="yes" /></Component>
+          <Component Id="CoreLicense" Guid="*"><File Source="$(var.Payload)\bin\LICENSE" Name="Xray-LICENSE.txt" KeyPath="yes" /></Component>
+          <Component Id="WintunLicense" Guid="*"><File Source="$(var.Payload)\bin\LICENSE-Wintun" Name="Wintun-LICENSE.txt" KeyPath="yes" /></Component>
+        </Directory>
+        <Directory Id="DriverFolder" Name="driver">
+          <Component Id="CalloutPackage" Guid="*">
+            <File Source="$(var.Driver)\ProtonVPN.CalloutDriver.inf" />
+            <File Source="$(var.Driver)\ProtonVPN.CalloutDriver.sys" KeyPath="yes" />
+            <File Source="$(var.Driver)\protonvpn.calloutdriver.cat" />
+            <File Source="$(var.Driver)\LICENSE" Name="Proton-GPLv3.txt" />
+          </Component>
+        </Directory>
+        <Directory Id="Runtime" Name="client-runtime">
+          <Component Id="SessionFiles" Guid="87B1D7FF-B9DD-4B5B-B384-4E80D87C0D0E">
+            <CreateFolder />
+            <RemoveFile Id="AppCache" Name="exe-S-1-5-21-*.json" On="uninstall" />
+            <RemoveFile Id="Fake4" Name="fakeip4.bin" On="uninstall" />
+            <RemoveFile Id="Fake6" Name="fakeip6.bin" On="uninstall" />
+            <RemoveFile Id="Fake4Lock" Name="fakeip4.bin.lock" On="uninstall" />
+            <RemoveFile Id="Fake6Lock" Name="fakeip6.bin.lock" On="uninstall" />
+            <RemoveFile Id="FakeTemp" Name=".fakeip-*" On="uninstall" />
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="Client" Title="zakopW" Level="1">
+      <ComponentRef Id="DriverManager" />
+      <ComponentRef Id="Network" />
+      <ComponentRef Id="Owner" />
+      <ComponentRef Id="Wfp" />
+      <ComponentRef Id="CalloutPackage" />
+      <ComponentRef Id="Core" />
+      <ComponentRef Id="Wintun" />
+      <ComponentRef Id="Roots" />
+      <ComponentRef Id="CoreLicense" />
+      <ComponentRef Id="WintunLicense" />
+      <ComponentRef Id="SessionFiles" />
+    </Feature>
+  </Package>
+</Wix>

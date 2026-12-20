@@ -35,7 +35,7 @@ function Measure-Block($label,$exe,$tasks) {
         Record-Hybrid "MEMORY $label $($task.ProcessName) $($task.WorkingSet64)"
     }
     if($tasks.Count -gt 0){
-        $inbounds=@(Get-Content bench-core.log |Where-Object {$_ -like '*inbound/tun*capture*connection to *:443*'}).Count
+        $inbounds=@(Get-Content bench-core.log |Where-Object {$_ -match 'processing from (tcp|udp):\S+ to \1:\S+:443\b'}).Count
         Record-Hybrid "INBOUNDS $label $inbounds"
     }
     foreach($line in $warm+$rows){Record-Hybrid $line}
@@ -46,7 +46,7 @@ function Test-Phase($mode,$label){
     $client=$null
     $helper=$null
     $rule=$null
-    if((Get-Process sing-box,zakopw,wfp-route -ErrorAction SilentlyContinue) -or (Get-DnsClientNrptRule) -or (Get-NetIPAddress -IPAddress 172.31.254.1 -ErrorAction SilentlyContinue)){throw 'Dirty initial state'}
+    if((Get-Process xray,zakopw,wfp-route -ErrorAction SilentlyContinue) -or (Get-DnsClientNrptRule) -or (Get-NetIPAddress -IPAddress 172.31.254.1 -ErrorAction SilentlyContinue)){throw 'Dirty initial state'}
     Record-Hybrid "BEGIN $label $mode"
     try{
         if($mode -ne 'direct'){
@@ -58,7 +58,7 @@ function Test-Phase($mode,$label){
                 Start-Sleep -Milliseconds 100
             }
             if($i -eq 420){throw "Not ready $label"}
-            $tasks+=Get-Process sing-box
+            $tasks+=Get-Process xray
             if($mode -eq 'selective'){
                 $idx=(Get-NetIPAddress -IPAddress 172.31.254.1).InterfaceIndex
                 foreach($ix in $idx,$nic.ifIndex){
@@ -66,7 +66,7 @@ function Test-Phase($mode,$label){
                         Set-NetIPInterface -InterfaceIndex $ix -AddressFamily $af -Forwarding Disabled -WeakHostSend Disabled -WeakHostReceive Disabled -PolicyStore ActiveStore
                     }
                 }
-                $rule=New-NetFirewallRule -DisplayName 'ZakopW performance guest' -Program 'C:\Lab\bin\sing-box.exe' -Direction Inbound -Action Allow -InterfaceAlias 'ZakopW-Lab' -PolicyStore ActiveStore
+                $rule=New-NetFirewallRule -DisplayName 'ZakopW performance guest' -Program 'C:\Lab\bin\xray.exe' -Direction Inbound -Action Allow -InterfaceAlias 'ZakopW-Lab' -PolicyStore ActiveStore
                 $client=Start-Process C:\Lab\zakopw.exe -ArgumentList 'lab-dns performance.json' -WorkingDirectory C:\Lab -WindowStyle Hidden -RedirectStandardError bench-ctl.log -RedirectStandardOutput bench-ctl.out -PassThru
                 for($i=0;$i -lt 420;$i++){
                     if($client.HasExited){throw "Controller stopped $label"}
@@ -102,9 +102,9 @@ function Test-Phase($mode,$label){
                 throw "Stopped with error $label"
             }
             $log=Get-Content bench-core.log
-            $incoming=@($log|Where-Object {$_ -like '*inbound/tun*capture*connection to *:443*'}).Count
-            $plain=@($log|Where-Object {$_ -like '*outbound/direct*plain*connection to *:443*'}).Count
-            $socks=@($log|Where-Object {$_ -like '*outbound/socks*upstream*connection to *:443*'}).Count
+            $incoming=@($log|Where-Object {$_ -match 'processing from (tcp|udp):\S+ to \1:\S+:443\b'}).Count
+            $plain=@($log|Where-Object {$_ -match 'accepted \S+:443 \[capture (?:->|>>|==>) plain\]'}).Count
+            $socks=@($log|Where-Object {$_ -match 'accepted \S+:443 \[capture (?:->|>>|==>) upstream\]'}).Count
             Record-Hybrid "CORE $label $incoming $plain $socks"
             for($i=0;$i -lt 60;$i++){
                 if(!(Get-NetIPAddress -IPAddress 172.31.254.1 -ErrorAction SilentlyContinue)){break}
@@ -118,11 +118,10 @@ function Test-Phase($mode,$label){
 function Test-Performance {
     Copy-Item "$PSScriptRoot\perf.pem" . -Force
     Copy-Item .\bench.exe .\selected.exe -Force
-    $env:ZAKOPW_CORE_SECRET=[guid]::NewGuid().ToString('N')
     Wait-PreferredIP $nic @('10.77.0.10','fd77::10')
     Set-DnsClientServerAddress -InterfaceIndex $nic.ifIndex -ServerAddresses '203.0.113.53'
     Record-Hybrid "PERF cpu=$env:NUMBER_OF_PROCESSORS"
-    & .\bin\sing-box.exe version | Select-Object -First 1 | ForEach-Object {Record-Hybrid $_}
+    & .\bin\xray.exe version | Select-Object -First 1 | ForEach-Object {Record-Hybrid $_}
     try{
         Test-Phase direct d1
         & pnputil.exe /add-driver $inf /install > install.txt

@@ -1,0 +1,27 @@
+diff --git a/app/dispatcher/default.go b/app/dispatcher/default.go
+--- a/app/dispatcher/default.go
++++ b/app/dispatcher/default.go
+@@ -429,4 +429,9 @@
+ 		return CompositeResult(metaresult, contentResult), nil
+ 	}
+-	return contentResult, contentErr
++	if contentErr != nil && network == net.Network_UDP {
++		if name := routerUDPName(ctx); name != "" {
++			return &fakeDNSSniffResult{domainName: name}, nil
++		}
++	}
++	return contentResult, contentErr
+ }
+@@ -489,5 +494,11 @@
+ 	}
+ 
+-	ob.Tag = handler.Tag()
++	if inTag == "capture" && handler.Tag() == "upstream" && unresolvedUDP(destination, d.fdns) {
++		errors.LogWarning(ctx, "zakopW unresolved synthetic UDP destination")
++		common.Close(link.Writer)
++		common.Interrupt(link.Reader)
++		return
++	}
++	ob.Tag = handler.Tag()
+ 	if accessMessage := log.AccessMessageFromContext(ctx); accessMessage != nil {
+ 		if tag := handler.Tag(); tag != "" {

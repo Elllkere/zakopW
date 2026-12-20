@@ -1,0 +1,41 @@
+// Package installed validates the machine registration independently of
+// the controller. No path is supplied in a profile or the environment.
+package installed
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+
+	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
+)
+
+func Root(system bool) string {
+	if system {
+		u, err := windows.GetCurrentProcessToken().GetTokenUser()
+		if err != nil || !u.User.Sid.IsWellKnown(windows.WinLocalSystemSid) {
+			return ""
+		}
+	}
+	key, err := registry.OpenKey(registry.LOCAL_MACHINE, `SOFTWARE\zakopW\Network`, registry.QUERY_VALUE|registry.WOW64_64KEY)
+	if err != nil {
+		return ""
+	}
+	defer key.Close()
+	channel, kind, err := key.GetStringValue("Channel")
+	if err != nil || kind != registry.SZ || (channel != "portable" && channel != "pilot") {
+		return ""
+	}
+	path, kind, err := key.GetStringValue("InstallDir")
+	dir := filepath.Clean(path)
+	if err != nil || kind != registry.SZ || !filepath.IsAbs(dir) || len(filepath.VolumeName(dir)) != 2 || len(dir) <= 3 ||
+		!strings.EqualFold(strings.TrimSuffix(path, `\`), dir) {
+		return ""
+	}
+	exe, err := os.Executable()
+	if err != nil || !strings.EqualFold(exe, filepath.Join(dir, "bin", "xray.exe")) {
+		return ""
+	}
+	return dir
+}

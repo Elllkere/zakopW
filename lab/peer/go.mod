@@ -3,7 +3,7 @@ module zakopw/lab/peer
 go 1.27.5
 
 require (
-	github.com/sagernet/gvisor v0.0.0-20260727.0-sing-box-mod.1
+	gvisor.dev/gvisor v0.0.0-20260122175437-89a5d21be8f0
 	golang.org/x/net v0.57.0
 )
 

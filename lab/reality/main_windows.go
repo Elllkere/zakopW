@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/net/websocket"
 	"zakopw/internal/profiles"
 )
 
@@ -29,6 +30,7 @@ const direct = "10.0.2.15"
 const db = "reality.db"
 
 var roots *x509.CertPool
+var trialLinks func(string) bool
 
 func main() {
 	if os.Getenv("COMPUTERNAME") != "ZAKOPW-LAB" {
@@ -43,15 +45,55 @@ func main() {
 		fmt.Println("FAIL roots")
 		os.Exit(1)
 	}
+	if len(os.Args) == 3 && os.Args[1] == "trial-links" && trialLinks != nil {
+		if !trialLinks(os.Args[2]) {
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "media" {
+		media()
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "stun-series" {
+		via := probe("1.1.1.1")
+		if via.Local != tun || via.Exit == "" {
+			os.Exit(1)
+		}
+		// The exit remains in guest RAM. Exercise both initial choices.
+		g, c := googleSTUN, cloudflareSTUN
+		fmt.Printf("forward=%s reverse=%s\n", stunSeries(via.Exit, g, c, g, c), stunSeries(via.Exit, c, g, c, g))
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "aaaa-empty" {
+		if !emptyAAAA() {
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "download-trial" {
+		downloadTrial()
+		return
+	}
+	if len(os.Args) == 2 && (os.Args[1] == "discord-gateway" || os.Args[1] == "discord-cached" || os.Args[1] == "discord-global") {
+		if !discordHello() {
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 3 && os.Args[1] == "probe" {
 		b, _ := json.Marshal(probe(os.Args[2]))
 		os.Stdout.Write(b)
 		return
 	}
-	if len(os.Args) == 2 && os.Args[1] == "hold" {
+	if len(os.Args) == 2 && (os.Args[1] == "hold" || os.Args[1] == "hold-tun") {
 		// In the fault lab the parent compares exit addresses in guest RAM.
 		// Never log the JSON responses from this anonymous pipe.
-		held := oneDirectSocket(observation{IP: "1.1.1.1"})
+		local := direct
+		if os.Args[1] == "hold-tun" {
+			local = tun
+		}
+		held := oneSocket("1.1.1.1", local)
 		defer held.CloseIdleConnections()
 		scan := bufio.NewScanner(os.Stdin)
 		enc := json.NewEncoder(os.Stdout)
@@ -62,7 +104,7 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) == 3 && os.Args[1] == "import" {
+	if len(os.Args) == 3 && (os.Args[1] == "import" || os.Args[1] == "import-direct") {
 		if !prepare(os.Args[2]) {
 			os.Exit(1)
 		}
@@ -72,6 +114,44 @@ func main() {
 		os.Exit(1)
 	}
 }
+
+// Probe the public gateway without sending an account token or identifying.
+// Both the Windows-resolved FakeIP and the local TUN socket must match.
+func discordHello() bool {
+	const host = "gateway.discord.gg"
+	target := host
+	if os.Args[1] == "discord-cached" {
+		target = "198.18.39.50"
+	}
+	conn, e := net.DialTimeout("tcp4", target+":443", 9*time.Second)
+	if e != nil {
+		return false
+	}
+	defer conn.Close()
+	if conn.LocalAddr().(*net.TCPAddr).IP.String() != tun || (os.Args[1] == "discord-gateway" && !strings.HasPrefix(conn.RemoteAddr().(*net.TCPAddr).IP.String(), "192.0.2.")) {
+		return false
+	}
+	conn.SetDeadline(time.Now().Add(14 * time.Second))
+	c := tls.Client(conn, &tls.Config{ServerName: host, RootCAs: roots, MinVersion: tls.VersionTLS12})
+	defer c.Close()
+	cfg, e := websocket.NewConfig("wss://"+host+"/?v=10&encoding=json", "https://discord.com")
+	if e != nil {
+		return false
+	}
+	ws, e := websocket.NewClient(cfg, c)
+	if e != nil {
+		return false
+	}
+	defer ws.Close()
+	var msg struct {
+		Op int
+		D  struct {
+			Interval int `json:"heartbeat_interval"`
+		}
+	}
+	return websocket.JSON.Receive(ws, &msg) == nil && msg.Op == 10 && msg.D.Interval > 0
+}
+
 func transport() *http.Transport {
 	return &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
 }
@@ -100,6 +180,10 @@ func prepare(file string) bool {
 	}
 	if scan.Err() != nil {
 		return false
+	}
+	if os.Args[1] == "import-direct" {
+		// Pin exactly the same input for both cores, without refreshing it.
+		url = ""
 	}
 	if _, err := os.Stat("switch.test"); err == nil {
 		if link == "" || hy2 == "" {
@@ -216,6 +300,10 @@ func probe(target string) observation {
 // Only one physical TCP dial is allowed. A silently reconnected HTTP
 // transport must not pass the continuity test.
 func oneDirectSocket(before observation) *http.Transport {
+	return oneSocket(before.IP, direct)
+}
+
+func oneSocket(ip, local string) *http.Transport {
 	tr := transport()
 	tr.DisableKeepAlives = false
 	first := make(chan struct{}, 1)
@@ -225,11 +313,11 @@ func oneDirectSocket(before observation) *http.Transport {
 		default:
 			return nil, errors.New("second dial")
 		}
-		c, e := (&net.Dialer{Timeout: 7 * time.Second}).DialContext(ctx, "tcp4", net.JoinHostPort(before.IP, "443"))
+		c, e := (&net.Dialer{Timeout: 7 * time.Second}).DialContext(ctx, "tcp4", net.JoinHostPort(ip, "443"))
 		if e != nil {
 			return nil, e
 		}
-		if c.LocalAddr().(*net.TCPAddr).IP.String() != direct {
+		if c.LocalAddr().(*net.TCPAddr).IP.String() != local {
 			c.Close()
 			return nil, errors.New("unexpected source")
 		}
@@ -328,6 +416,7 @@ func exercise(file string) bool {
 		trials = []datagramTrial{startTrial("stun", "stun.cloudflare.com:3478", "stun.l.google.com:19302"), startTrial("h3", "www.cloudflare.com", "one.one.one.one", "cloudflare-quic.com")}
 	}
 	cmd := exec.Command("C:\\Lab\\zakopw.exe", "lab-client", "reality.json", db)
+	cmd.Env = append(cmd.Environ(), "ZAKOPW_LAB_STATS=1")
 	in, e := cmd.StdinPipe()
 	if e != nil {
 		return false
@@ -362,6 +451,7 @@ func exercise(file string) bool {
 			break
 		}
 	}
+	var confirmed []string
 	passed := ready
 	if ready {
 		fmt.Println("CONNECTED")
@@ -404,6 +494,11 @@ func exercise(file string) bool {
 			}
 			fake := strings.HasPrefix(domain.IP, "192.0.2.")
 			passed = passed && fake && domain.Local == tun && domain.Exit == via.Exit
+			if confirmedSession(in, scanner) {
+				confirmed = append(confirmed, s.Scheme)
+			} else {
+				passed = false
+			}
 			fmt.Printf("DOMAIN fake=%t tun=%t tls=%t sameProxy=%t\n", fake, domain.Local == tun, domain.Exit != "", domain.Exit != "" && domain.Exit == via.Exit)
 		}
 	}
@@ -418,21 +513,11 @@ func exercise(file string) bool {
 	err := cmd.Wait()
 	logs := diag.String()
 	if len(entries) > 1 {
-		hyTCP := strings.Count(logs, "outbound/hysteria2[upstream]: outbound connection to ")
-		hyUDP := strings.Count(logs, "outbound/hysteria2[upstream]: outbound packet connection")
-		order := protocolOrder(logs)
-		fmt.Printf("SWITCH order=%t hyTCP=%d hyUDP=%d\n", order, hyTCP, hyUDP)
-		passed = passed && order && hyTCP >= 2 && hyUDP >= len(trials)
+		order := protocolOrder(confirmed)
+		fmt.Printf("SWITCH order=%t verifiedSessions=%d\n", order, len(confirmed))
+		passed = passed && order
 	}
-	if len(trials) > 0 {
-		udpIn := strings.Count(logs, "inbound/tun[capture]: inbound packet connection to ")
-		udpOut := strings.Count(logs, "outbound/vless[upstream]: outbound packet connection")
-		fmt.Printf("UDP CORE tun=%d vless=%d\n", udpIn, udpOut)
-		passed = passed && udpIn == len(trials)*len(entries) && udpOut >= len(trials)*((len(entries)+1)/2)
-	}
-	entered := strings.Count(logs, "inbound/tun[capture]: inbound connection to ")
-	sent := strings.Count(logs, "outbound/vless[upstream]: outbound connection to ")
-	fmt.Printf("CORE tun=%d vless=%d clean=%t\n", entered, sent, quit && err == nil)
+	fmt.Printf("CORE verifiedSessions=%d clean=%t\n", len(confirmed), quit && err == nil)
 	for _, key := range []string{"certificate", "handshake", "timeout", "connection refused", "reset by peer", "unsupported", "unknown field", "no route", "invalid UUID", "not included", "failed to initialize"} {
 		if strings.Contains(logs, key) {
 			fmt.Println("DIAG", key)
@@ -447,7 +532,7 @@ func exercise(file string) bool {
 	for _, t := range trials {
 		restored = t.restored() && restored
 	}
-	return passed && restored && quit && err == nil && entered == 2*len(entries) && sent >= 2*((len(entries)+1)/2)
+	return passed && restored && quit && err == nil && len(confirmed) == len(entries)
 }
 
 // WFP and DNS status messages can precede the acknowledgement.
@@ -464,15 +549,32 @@ func reloadReady(scanner *bufio.Scanner, generation int) bool {
 	return false
 }
 
-func protocolOrder(logs string) bool {
-	for _, scheme := range []string{"vless", "hysteria2", "vless"} {
-		for _, operation := range []string{"outbound connection to ", "outbound packet connection"} {
-			_, rest, ok := strings.Cut(logs, "outbound/"+scheme+"[upstream]: "+operation)
-			if !ok {
+// Read only the counters of the freshly acknowledged Xray generation.
+// The independent probes above check protocol, socket path and UDP delivery.
+func confirmedSession(in interface{ Write([]byte) (int, error) }, scanner *bufio.Scanner) bool {
+	if _, err := fmt.Fprintln(in, "lab-stats"); err != nil {
+		return false
+	}
+	var up, down uint64
+	var total bool
+	for scanner.Scan() {
+		line := scanner.Text()
+		if strings.HasPrefix(line, "TOTAL ") {
+			var count int
+			if n, e := fmt.Sscanf(line, "TOTAL %d %d %d", &down, &up, &count); e != nil || n != 3 || total {
 				return false
 			}
-			logs = rest
+			total = true
+		}
+		if strings.HasPrefix(line, "ERROR ") {
+			return false
+		}
+		if strings.HasPrefix(line, "OK ") {
+			return total && down > 0 && up > 0 && strings.HasPrefix(line, "OK lab-stats connected")
 		}
 	}
-	return true
+	return false
+}
+func protocolOrder(s []string) bool {
+	return len(s) == 3 && s[0] == "vless" && s[1] == "hysteria2" && s[2] == "vless"
 }

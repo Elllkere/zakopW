@@ -162,7 +162,7 @@ func checkPaths(cases []hybridCase, flows [][]string, tun []capture, obs []obser
 		return fmt.Errorf("guest=%d wire=%d expected=%d", len(flows), len(obs), len(cases))
 	}
 	captured := 0
-	// A UDP tuple can be allocated again while sing-box still has its
+	// A UDP tuple can be allocated again while xray still has its
 	// association. Require the exact same TUN endpoints and SOCKS socket.
 	associations := map[capture]netip.AddrPort{}
 	reused := 0

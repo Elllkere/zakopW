@@ -40,12 +40,19 @@ func TestReloadConfirmation(t *testing.T) {
 }
 
 func TestProtocolOrder(t *testing.T) {
-	log := func(s string) string {
-		prefix := "outbound/" + s + "[upstream]: outbound "
-		return prefix + "connection to example.test\n" + prefix + "packet connection\n"
-	}
-	v, h := log("vless"), log("hysteria2")
-	if !protocolOrder(v+h+v) || protocolOrder(v+h) || protocolOrder(h+v+v) || protocolOrder(v+v+v) {
+	v, h := "vless", "hysteria2"
+	if !protocolOrder([]string{v, h, v}) || protocolOrder([]string{v, h}) || protocolOrder([]string{h, v, v}) || protocolOrder([]string{v, v, v}) {
 		t.Fatal("missing or reordered protocol")
+	}
+}
+func TestConfirmedSession(t *testing.T) {
+	for _, s := range []struct {
+		data string
+		ok   bool
+	}{{"TOTAL 10 5 1\nOK lab-stats connected 1", true}, {"OK lab-stats connected 1", false}, {"TOTAL 0 1 1\nOK lab-stats connected 2", false}, {"TOTAL 2 3 0\nERROR unavailable", false}} {
+		var in strings.Builder
+		if confirmedSession(&in, bufio.NewScanner(strings.NewReader(s.data))) != s.ok || in.String() != "lab-stats\n" {
+			t.Fatal(s.data)
+		}
 	}
 }

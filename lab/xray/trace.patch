@@ -1,0 +1,15 @@
+diff --git a/main/main.go b/main/main.go
+--- a/main/main.go
++++ b/main/main.go
+@@ -9,4 +9,10 @@
+ )
+ 
+-func main() {
++func main() {
++	if len(os.Args) == 2 && os.Args[1] == "zakopw-trace" {
++		if desktopTrace() != nil {
++			os.Exit(1)
++		}
++		return
++	}
+ 	os.Args = getArgsV4Compatible()

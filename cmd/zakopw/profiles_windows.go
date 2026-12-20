@@ -6,13 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"time"
 
+	"zakopw/internal/desk"
 	"zakopw/internal/policy"
 	"zakopw/internal/profiles"
 )
 
 func clientPlan(ctx context.Context, rules, catalog string) (policy.Plan, error) {
+	return profilePlan(ctx, rules, catalog, netip.Addr{})
+}
+func profilePlan(ctx context.Context, rules, catalog string, resolver netip.Addr) (policy.Plan, error) {
 	if catalog == "" {
 		return policy.Read(rules)
 	}
@@ -26,7 +31,18 @@ func clientPlan(ctx context.Context, rules, catalog string) (policy.Plan, error)
 	if err != nil {
 		return policy.Plan{}, err
 	}
-	return policy.ReadFor(rules, ep, server.Outbound(ep))
+	outbound := server.DesktopOutbound(ep)
+	if outbound == nil {
+		return policy.Plan{}, errors.New("invalid upstream")
+	}
+	if resolver.IsValid() {
+		cfg, err := desk.ReadRouting(rules)
+		if err != nil {
+			return policy.Plan{}, err
+		}
+		return cfg.CompileFor(ep, outbound, resolver)
+	}
+	return policy.ReadWithResolver(rules, ep, outbound, resolver)
 }
 
 // Sensitive inputs come from stdin, never process arguments.

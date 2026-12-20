@@ -1,0 +1,57 @@
+diff --git a/proxy/tun/udp_fullcone.go b/proxy/tun/udp_fullcone.go
+--- a/proxy/tun/udp_fullcone.go
++++ b/proxy/tun/udp_fullcone.go
+@@ -14,8 +14,14 @@
++// The dispatcher resolves a FakeDNS destination once per connection. Never
++// reuse that decision for a different peer of the same application socket.
++type udpFlowKey struct {
++	src, dst net.Destination
++}
++
+ // sub-handler specifically for udp connections under main handler
+ type udpConnectionHandler struct {
+ 	sync.RWMutex
+ 
+-	udpConns map[net.Destination]*udpConn
++	udpConns map[udpFlowKey]*udpConn
+ 
+ 	handleConnection func(conn net.Conn, dest net.Destination)
+ 	writePacket      func(data []byte, src net.Destination, dst net.Destination) error
+@@ -25,5 +31,5 @@
+ 	handler := &udpConnectionHandler{
+-		udpConns:         make(map[net.Destination]*udpConn),
++		udpConns:         make(map[udpFlowKey]*udpConn),
+ 		handleConnection: handleConnection,
+ 		writePacket:      writePacket,
+ 	}
+@@ -34,8 +40,8 @@
+ // HandlePacket handles UDP packets coming from tun, to forward to the dispatcher
+-// this custom handler support FullCone NAT of returning packets, binding connection only by the source addr:port
+ func (u *udpConnectionHandler) HandlePacket(src net.Destination, dst net.Destination, data *buf.Buffer) {
++	key := udpFlowKey{src, dst}
+ 	data.UDP = &dst
+ 
+ 	u.RLock()
+-	conn, found := u.udpConns[src]
++	conn, found := u.udpConns[key]
+ 	if found {
+@@ -54,5 +60,5 @@
+-	conn, found = u.udpConns[src]
++	conn, found = u.udpConns[key]
+ 	if !found {
+ 		conn = &udpConn{handler: u, queue: newPacketQueue(udpQueueLimit), src: src, dst: dst}
+-		u.udpConns[src] = conn
++		u.udpConns[key] = conn
+ 
+@@ -70,7 +76,8 @@
+ 	u.Lock()
+-	// Close runs twice per flow; a newer conn may already own this src.
+-	if u.udpConns[conn.src] == conn {
+-		delete(u.udpConns, conn.src)
++	// A second Close must not retire a replacement for the same flow.
++	key := udpFlowKey{conn.src, conn.dst}
++	if u.udpConns[key] == conn {
++		delete(u.udpConns, key)
+ 		conn.queue.close()
+ 	}
+ 	u.Unlock()

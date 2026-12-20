@@ -9,6 +9,7 @@ function Start-FaultChild([string]$name,[string]$arguments){
     $info.RedirectStandardInput=$true
     $info.RedirectStandardOutput=$true
     $info.RedirectStandardError=$true
+    if($name -eq 'zakopw' -and $arguments -like 'lab-client *'){$info.EnvironmentVariables['ZAKOPW_LAB_TRACE']='1'}
     $p=[Diagnostics.Process]::Start($info)
     if($name -eq 'zakopw'){
         # Drain the child pipe even while a dial is blocked. Raw diagnostics
@@ -22,11 +23,11 @@ function Get-FaultCounts {
     Start-Sleep -Milliseconds 250
     if($drain.IsFaulted){throw 'diagnostic pipe'}
     $log=[Text.Encoding]::UTF8.GetString($coreLog.ToArray()) -replace '\x1b\[[0-9;]*m',''
-    $prefix='inbound/tun\[capture\]: inbound connection to '
+    $prefix='processing from tcp:\S+ to tcp:'
     return @{
         tcp=([regex]::Matches($log,($prefix+'1\.1\.1\.1:443\b'))).Count
         domain=([regex]::Matches($log,($prefix+'192\.0\.2\.\d+:443\b'))).Count
-        udp=([regex]::Matches($log,'inbound/tun\[capture\]: inbound packet connection to ')).Count
+        udp=([regex]::Matches($log,'processing from udp:\S+ to udp:')).Count
     }
 }
 function Invoke-FaultCommand([string]$command,[string]$expected){
@@ -38,7 +39,7 @@ function Invoke-FaultCommand([string]$command,[string]$expected){
         if($line -notmatch '^(OK|ERROR) '){continue}
         if($line -eq $expected -or ($command -eq 'session' -and $line.StartsWith("$expected "))){return}
         $reason='state'
-        foreach($tag in 'already exists','DNS manager','route','core exited','WFP setup','missing source'){
+        foreach($tag in 'already exists','DNS manager','route','core exited','WFP setup','missing source','DNS rule set','DNS activation','core not ready','unexpected TUN','unsafe TUN','wrong TUN','adapter','TUN still present','reserved endpoint','Global DNS probe failed'){
             if($line.Contains($tag)){$reason=$tag;break}
         }
         Record-Reality "FAULT command=$command reason=$reason"
@@ -60,12 +61,28 @@ function Test-FaultHeld([string]$label){
     Record-Reality "HELD $label direct=$same"
     if(!$same){throw 'lost direct socket'}
 }
-function Test-FaultControl([string]$label){
-    $plain=Get-FaultProbe control 1.1.1.1
+function Get-DirectTrace([string]$label,[string]$localAddress='10.0.2.15',[ValidateSet('control','selected')][string]$app='control'){
+    $result=Get-FaultProbe $app 1.1.1.1
+    # Retry a missing external response only if the direct route is still
+    # present. Never retry a wrong exit, a TUN socket or an unexpected route.
+    if($portable -and !$result.Exit -and $result.Failure -in 'timeout','connection' -and
+       (!$result.Local -or $result.Local -eq $localAddress) -and
+       $localAddress -in (Find-NetRoute -RemoteIPAddress '1.1.1.1').IPAddress){
+        Record-Reality "CONTROL retry $label reason=$($result.Failure) directRoute=True"
+        $result=Get-FaultProbe $app 1.1.1.1
+    }
+    return $result
+}
+function Test-FaultControl([string]$label,[string]$localAddress='10.0.2.15'){
+    if($portable -and (Get-NetRoute -DestinationPrefix '::/0' -ErrorAction SilentlyContinue)){throw 'unexpected IPv6 default'}
+    $plain=Get-DirectTrace $label $localAddress
     $udp=Get-FaultProbe control $h3
-    $tcpOK=$plain.Exit -eq $baseline.Exit -and $plain.Local -eq '10.0.2.15'
-    $udpOK=$udp.Exit -eq $udpBefore.Exit -and $udp.Local -in '0.0.0.0','10.0.2.15' -and $udp.IP -eq $udpBefore.IP
+    $tcpOK=$plain.Exit -eq $baseline.Exit -and $plain.Local -eq $localAddress
+    $udpOK=$udp.Exit -eq $udpBefore.Exit -and $udp.Local -in '0.0.0.0',$localAddress -and $udp.IP -eq $udpBefore.IP
     Record-Reality "CONTROL $label tcp=$tcpOK h3=$udpOK"
+    if(!$tcpOK){
+        Record-Reality "CONTROL detail $label connected=$([bool]$plain.Local) directSource=$($plain.Local -eq $localAddress) response=$([bool]$plain.Exit) proxySource=$($plain.Local -eq '172.31.254.1')"
+    }
     if(!$tcpOK -or !$udpOK){throw 'direct probe'}
 }
 function Test-FaultProxy([string]$label,[switch]$Optional){
@@ -82,7 +99,7 @@ function Test-FaultProxy([string]$label,[switch]$Optional){
     if(!$ok){throw 'proxy'}
 }
 function Get-FaultNetwork {
-    $defaults=@(Get-NetRoute -InterfaceIndex $nic.ifIndex -DestinationPrefix '0.0.0.0/0','::/0'|ForEach-Object {"$($_.DestinationPrefix) $($_.NextHop) $($_.RouteMetric) $($_.InterfaceMetric)"}|Sort-Object)
+    $defaults=@(Get-NetRoute -InterfaceIndex $nic.ifIndex -DestinationPrefix '0.0.0.0/0','::/0' -ErrorAction SilentlyContinue|ForEach-Object {"$($_.DestinationPrefix) $($_.NextHop) $($_.RouteMetric) $($_.InterfaceMetric)"}|Sort-Object)
     $dns=@(Get-DnsClientServerAddress -InterfaceIndex $nic.ifIndex|ForEach-Object {$_.ServerAddresses})
     if(!$defaults -or !$dns){throw 'baseline missing'}
     return (($defaults+$dns) -join ',')
@@ -90,15 +107,15 @@ function Get-FaultNetwork {
 function Assert-FaultClean([string]$label,[int]$owner){
     $timer=[Diagnostics.Stopwatch]::StartNew()
     do{
-        $remaining=@(Get-Process sing-box,zakopw,wfp-route -ErrorAction SilentlyContinue|Where-Object Id -ne $owner)
+        $remaining=@(Get-Process xray,zakopw,wfp-route -ErrorAction SilentlyContinue|Where-Object Id -ne $owner)
         if(!$remaining){break}
         Start-Sleep -Milliseconds 300
     }while($timer.Elapsed.TotalSeconds -lt 35)
-    $dns=!(Get-DnsClientNrptRule) -and !(Test-Path C:\Lab\zakopw-nrpt.json)
+    $dns=!(Get-DnsClientNrptRule) -and !(Test-Path "$clientDir\zakopw-nrpt.json")
     $routes=!(Get-NetRoute|Where-Object NextHop -in '172.31.254.2','fd73:616b:6f70::2')
     $tun=!(Get-NetIPAddress -IPAddress '172.31.254.1','fd73:616b:6f70::1' -ErrorAction SilentlyContinue)
     $base=(Get-FaultNetwork) -eq $network
-    $app=Get-FaultProbe selected 1.1.1.1
+    $app=Get-DirectTrace $label -app selected
     $udp=Get-FaultProbe selected $h3
     $domain=Get-FaultProbe control api4.ipify.org
     $direct=$app.Local -eq '10.0.2.15' -and $app.Exit -eq $baseline.Exit
@@ -108,8 +125,9 @@ function Assert-FaultClean([string]$label,[int]$owner){
     if($remaining -or !$dns -or !$routes -or !$tun -or !$base -or !$direct -or !$udpOK -or !$real){throw 'not clean'}
 }
 function Get-FaultCore {
-    $core=@(Get-Process sing-box -ErrorAction Stop)
-    if($core.Count -ne 1 -or $core[0].Path -ne 'C:\Lab\bin\sing-box.exe'){throw 'unexpected core'}
+    $name='xray'
+    $core=@(Get-Process xray -ErrorAction SilentlyContinue)
+    if($core.Count -ne 1 -or $core[0].Path -ne "$clientDir\bin\$name.exe"){throw 'unexpected core'}
     return $core[0]
 }
 function Test-FaultOutage([string]$protocol,[int]$generation){

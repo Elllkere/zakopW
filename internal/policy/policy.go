@@ -30,6 +30,7 @@ func (c Config) FakeRange4() string {
 }
 
 type Config struct {
+	DNS          DNSSettings    `json:"dns,omitzero"`
 	DomainSyntax string         `json:"domain_syntax,omitempty"`
 	Rules        []Rule         `json:"rules,omitempty"`
 	FakeIPv4     string         `json:"fake_ipv4,omitempty"`
@@ -54,7 +55,8 @@ func (c Config) Apps() []string {
 type Plan struct {
 	Keywords, Patterns []string
 	Config
-	ProcessNames []string `json:"-"`
+	ProcessNames   []string `json:"-"`
+	IPv4OnlyUplink bool     `json:"-"`
 	// Session-only, never serialize credentials into plans or rules.
 	Proxy                     Object `json:"-"`
 	Routes                    Prefixes
@@ -68,16 +70,19 @@ func Read(path string) (Plan, error) {
 // ReadFor pins the selected endpoint across live routing edits. A file
 // used with a catalog may omit the legacy inline SOCKS5 address.
 func ReadFor(path string, endpoint netip.AddrPort, proxy Object) (Plan, error) {
+	return ReadWithResolver(path, endpoint, proxy, netip.Addr{})
+}
+func ReadWithResolver(path string, endpoint netip.AddrPort, proxy Object, resolver netip.Addr) (Plan, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return Plan{}, err
 	}
-	return parseFor(b, endpoint, proxy)
+	return parseFor(b, endpoint, proxy, resolver)
 }
 func Parse(b []byte) (Plan, error) {
-	return parseFor(b, netip.AddrPort{}, nil)
+	return parseFor(b, netip.AddrPort{}, nil, netip.Addr{})
 }
-func parseFor(b []byte, endpoint netip.AddrPort, proxy Object) (Plan, error) {
+func parseFor(b []byte, endpoint netip.AddrPort, proxy Object, resolver netip.Addr) (Plan, error) {
 	var c Config
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
@@ -87,11 +92,21 @@ func parseFor(b []byte, endpoint netip.AddrPort, proxy Object) (Plan, error) {
 	if d.Decode(new(any)) != io.EOF {
 		return Plan{}, fmt.Errorf("extra JSON data")
 	}
+	return c.CompileFor(endpoint, proxy, resolver)
+}
+func (c Config) CompileFor(endpoint netip.AddrPort, proxy Object, resolver netip.Addr) (Plan, error) {
 	if err := c.UpgradeDomains(); err != nil {
 		return Plan{}, err
 	}
+	if resolver.IsValid() {
+		c.Resolver = resolver
+	}
 	if proxy != nil {
 		c.Server = endpoint
+		// The desktop file retains inactive rules for the next selective session.
+		if resolver.IsValid() && c.Mode == "global" {
+			c.Rules = nil
+		}
 	}
 	p, err := Compile(c)
 	p.Proxy = proxy
@@ -129,6 +144,9 @@ func (ps Prefixes) CoveringBits(a netip.Addr) int {
 }
 
 func Compile(c Config) (Plan, error) {
+	if err := c.DNS.Validate(); err != nil {
+		return Plan{}, err
+	}
 	if c.Rules != nil {
 		return compileOrdered(c)
 	}
@@ -178,7 +196,7 @@ func Compile(c Config) (Plan, error) {
 			}
 		}
 		switch parts[len(parts)-1] {
-		case "sing-box.exe", "zakopw.exe", "wfp-route.exe":
+		case "xray.exe", "zakopw.exe", "wfp-route.exe":
 			return p, fmt.Errorf("cannot select a routing component")
 		}
 	}
@@ -224,6 +242,9 @@ func Compile(c Config) (Plan, error) {
 		p.Routes = append(p.Routes, netip.MustParsePrefix(c.FakeRange4()), netip.MustParsePrefix(Fake6))
 	}
 	p.Routes = Compact(p.Routes)
+	if err := c.DNS.checkRoutes(p.Routes); err != nil {
+		return Plan{}, err
+	}
 	if c.WFP() && len(p.Routes) > 256 {
 		return Plan{}, fmt.Errorf("guest WFP profile exceeds helper limits")
 	}

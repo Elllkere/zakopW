@@ -78,3 +78,18 @@ func TestLocalProtocol(t *testing.T) {
 		t.Fatal("listener did not stop")
 	}
 }
+
+func TestDriverReplyCodes(t *testing.T) {
+	for code, err := range driverReplies {
+		fields := []string{"ERROR", "connect", "disconnected", "0", err.Error()}
+		if got := replyCode(fields); got != code || got < 2 {
+			t.Fatal(got)
+		}
+		if replyCode(append(fields, "details")) != 0 {
+			t.Fatal("unexpected error classification")
+		}
+	}
+	if replyCode([]string{"OK", "connect", "connected", "1"}) != 1 {
+		t.Fatal("old success code changed")
+	}
+}

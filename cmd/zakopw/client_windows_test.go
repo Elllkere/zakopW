@@ -42,8 +42,8 @@ func TestFailedStartupDoesNotAcknowledgeConnection(t *testing.T) {
 
 func TestLabCountersRedaction(t *testing.T) {
 	var out strings.Builder
-	f := coreFlow{Upload: 40, Download: 70, Chains: []string{"upstream"}, ID: "private"}
-	f.Metadata.Host = "hidden.example"
+	f := coreFlow{Upload: 40, Download: 70, Chains: []string{"upstream"}}
+
 	f.Metadata.SourcePort = "21100"
 	f.Metadata.DestinationPort = "50123"
 	f.Metadata.Type = "tun/capture"
@@ -53,5 +53,13 @@ func TestLabCountersRedaction(t *testing.T) {
 	labCounters(&out, []coreFlow{f})
 	if out.String() != "FLOW udp 21100 high 40 70\n" {
 		t.Fatal("unexpected output")
+	}
+	out.Reset()
+	f.Chains = []string{"upstream"}
+	f.serial = 9
+	f.Metadata.DestinationPort = "19302"
+	labCounters(&out, []coreFlow{f})
+	if out.String() != "FLOW udp 21100 stun 40 70 9\n" {
+		t.Fatal("unexpected trial output")
 	}
 }

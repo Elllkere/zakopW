@@ -119,3 +119,8 @@ func protect(name, data []byte, encrypt bool) ([]byte, error) {
 	defer clear(buf)
 	return append([]byte(nil), buf...), nil
 }
+
+// Bind DNS endpoints to the current Windows user with entropy distinct from catalog keys.
+func ProtectDNS(data []byte, encrypt bool) ([]byte, error) {
+	return protect([]byte("zakopW/dns/v1"), data, encrypt)
+}

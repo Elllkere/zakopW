@@ -64,6 +64,7 @@ try {
         if($Check -or $Fresh){throw 'Use Measure alone'}
         $run=New-Item -ItemType Directory -Path $Measure
         $payload=New-Item -ItemType Directory -Path "$Measure/guest"
+        & "$PSScriptRoot/stage-lab.ps1" $payload.FullName
         Copy-Item "$PSScriptRoot/guest/1.cmd","$root/bin/zakopw.exe" $payload.FullName
         if($Hybrid){
             if($Lifecycle){Copy-Item "$PSScriptRoot/guest/Lifecycle.ps1" $payload.FullName}

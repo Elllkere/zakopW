@@ -31,9 +31,33 @@ func TestLegacyDesktopRules(t *testing.T) {
 	if e = a.store(Rules{}); e != nil {
 		t.Fatal(e)
 	}
-	p, e := policy.ReadFor(path, netip.MustParseAddrPort("10.0.2.2:443"), policy.Object{})
+	p, e := policy.ReadWithResolver(path, netip.MustParseAddrPort("10.0.2.2:443"), policy.Object{}, netip.MustParseAddr("10.0.3.3"))
 	if e != nil || !p.WFP() || p.Rules == nil || len(p.Routes) != 0 {
 		t.Fatal(p, e)
+	}
+}
+func TestImmediateRuleSave(t *testing.T) {
+	a := App{root: t.TempDir(), ctx: t.Context()}
+	r := Rules{{Name: "First", Action: "proxy", Domains: []string{"discord"}}, {Name: "Second", Action: "block", Domains: []string{"equal:blocked.example"}}}
+	if err := a.Save(r); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Save(Rules{r[1], r[0]}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Save(Rules{{Action: "block"}}); err == nil {
+		t.Fatal("empty condition saved")
+	}
+	again := App{root: a.root, ctx: t.Context()}
+	items, err := again.rules()
+	if err != nil || len(items) != 2 || items[0].Name != "Second" || a.Revision() != 2 {
+		t.Fatal("invalid save changed priority")
+	}
+	if err := a.Save(Rules{}); err != nil {
+		t.Fatal(err)
+	}
+	if items, err := again.rules(); err != nil || len(items) != 0 {
+		t.Fatal("last rule not removed")
 	}
 }
 func TestDesktopStorage(t *testing.T) {
@@ -61,7 +85,10 @@ func TestDesktopStorage(t *testing.T) {
 		t.Fatal(e)
 	}
 	file := desk.Rules(a.root)
-	p, e := policy.ReadFor(file, netip.MustParseAddrPort("203.0.113.1:1080"), policy.Object{})
+	if raw, err := os.ReadFile(file); err != nil || strings.Contains(string(raw), `"resolver"`) {
+		t.Fatal("desktop rules pinned a network DNS address", err)
+	}
+	p, e := policy.ReadWithResolver(file, netip.MustParseAddrPort("203.0.113.1:1080"), policy.Object{}, netip.MustParseAddr("10.0.3.3"))
 	if e != nil || !p.WFP() || len(p.Suffix) != 1 {
 		t.Fatal("empty EXE list must keep WFP available", e)
 	}
@@ -84,5 +111,125 @@ func TestDesktopStorage(t *testing.T) {
 	}
 	if _, e = os.Stat(file); e != nil {
 		t.Fatal(e)
+	}
+}
+
+func TestStoredRoutingMode(t *testing.T) {
+	a := App{root: t.TempDir(), ctx: t.Context()}
+	var opts routing
+	if _, err := a.readRules(&opts); err != nil || opts.Mode != "selective" {
+		t.Fatal(opts, err)
+	}
+	r := Rules{{Name: "Keep", Action: "proxy", Domains: []string{"discord"}}}
+	if err := a.storeProfile(routing{Mode: "global"}, r); err != nil {
+		t.Fatal(err)
+	}
+	if a.storeProfile(routing{Mode: "typo"}, Rules{}) == nil {
+		t.Fatal("invalid mode persisted")
+	}
+	got, err := a.readRules(&opts)
+	if err != nil || opts.Mode != "global" || len(got) != 1 || got[0].Name != "Keep" {
+		t.Fatal(opts, got, err)
+	}
+	p, err := policy.ReadWithResolver(desk.Rules(a.root), netip.MustParseAddrPort("203.0.113.1:1080"), policy.Object{}, netip.MustParseAddr("10.0.2.3"))
+	if err != nil || p.WFP() || p.Mode != "global" || len(p.Rules) > 0 {
+		t.Fatal(p, err)
+	}
+	if err = a.storeProfile(routing{Mode: "selective"}, got); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = a.readRules(&opts); err != nil || opts.Mode != "selective" || got[0].Domains[0] != "discord" {
+		t.Fatal(opts, got, err)
+	}
+}
+
+func TestSharedDNS(t *testing.T) {
+	a := App{root: t.TempDir(), ctx: t.Context()}
+	r := Rules{{Name: "Keep", Action: "proxy", Domains: []string{"discord"}}}
+	if err := a.store(r); err != nil {
+		t.Fatal(err)
+	}
+	settings := policy.DNSSettings{Protocol: "tls", Provider: "google", Route: "proxy", Fallback: true}
+	if err := a.SetDNS(settings); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetDNS(policy.DNSSettings{Protocol: "unknown"}); err == nil {
+		t.Fatal("invalid setting")
+	}
+	for _, mode := range []string{"global", "selective"} {
+		if err := a.SetMode(mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Save(r); err != nil {
+			t.Fatal(err)
+		}
+		fresh := App{root: a.root, ctx: t.Context()}
+		snap, err := fresh.Load()
+		if err != nil || snap.Mode != mode || !snap.DNS.Equal(settings) || len(snap.Rules) != 1 || snap.Rules[0].Name != "Keep" {
+			t.Fatal(snap, err)
+		}
+	}
+	if err := a.SetDNS(policy.DNSSettings{}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := a.Load()
+	if err != nil || !snap.DNS.Equal(policy.DNSSettings{}) {
+		t.Fatal(snap, err)
+	}
+}
+
+func TestPrivateDNSList(t *testing.T) {
+	a := App{root: t.TempDir(), ctx: t.Context()}
+	settings := policy.DNSSettings{Protocol: "https", Route: "proxy", Provider: "custom:Home", Custom: []policy.DNSProvider{
+		{Name: "Home", Protocol: "https", Address: "https://dns.example.test/personal-route"},
+		{Name: "Office", Protocol: "udp", Address: "10.10.0.4"},
+	}}
+	if err := a.SetDNS(settings); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetMode("global"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Save(Rules{{Name: "Keep", Action: "proxy", Domains: []string{"discord"}}}); err != nil {
+		t.Fatal(err)
+	}
+	path := desk.Rules(a.root)
+	raw, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(raw), "dns_protected") {
+		t.Fatal("missing protected DNS settings", err)
+	}
+	for _, value := range []string{"Home", "Office", "personal-route", "dns.example.test", "10.10.0.4"} {
+		if strings.Contains(string(raw), value) {
+			t.Fatal("DNS entry stored in plaintext")
+		}
+	}
+	fresh := App{root: a.root, ctx: t.Context()}
+	snap, err := fresh.Load()
+	if err != nil || !snap.DNS.Equal(settings) || snap.Mode != "global" || len(snap.Rules) != 1 {
+		t.Fatal("profile read failed", err)
+	}
+	active := snap.DNS.Active()
+	if len(active.Custom) != 1 || active.Custom[0].Name != "Home" {
+		t.Fatal("inactive entry in activation")
+	}
+	invalid := settings
+	invalid.Provider = "custom:missing"
+	if err := fresh.SetDNS(invalid); err == nil {
+		t.Fatal("unknown provider saved")
+	}
+	if after, _ := os.ReadFile(path); string(after) != string(raw) {
+		t.Fatal("invalid setting changed disk")
+	}
+	var stored map[string]any
+	if err = json.Unmarshal(raw, &stored); err != nil {
+		t.Fatal(err)
+	}
+	stored["dns_protected"] = "AQID"
+	data, _ := json.Marshal(stored)
+	if err = os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = fresh.Load(); err == nil {
+		t.Fatal("silently reverted corrupt DNS to defaults")
 	}
 }

@@ -34,7 +34,7 @@ func TestHybridEvidence(t *testing.T) {
 		{"missing guard", "guard retained", "guard missing"},
 		{"stale default", "managed=0 prefixes=", "managed=0 prefixes=::/0"},
 		{"failed echo", "error=<nil>", "error=timeout"},
-		{"duplicate capture", "PASS HYBRID", "PASS HYBRID\n00:00 core.log inbound/tun[capture]: inbound packet connection from [fd73:616b:6f70::1]:40000\n00:00 core.log inbound/tun[capture]: inbound packet connection to [fec0:0:0:ffff::1]:53"},
+		{"duplicate capture", "PASS HYBRID", "PASS HYBRID\n00:00 core.log processing from udp:[fd73:616b:6f70::1]:40000 to udp:[fec0:0:0:ffff::1]:53"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			altered := strings.Replace(log, test.from, test.to, 1)
