@@ -53,6 +53,7 @@ try {
       },
     ]
     const data = {
+      LAN: { enabled: false, address: '', port: 0 },
       Groups: [],
       Mode: 'selective',
       DNS: { protocol: '', provider: '', route: '', fallback: false },
@@ -208,15 +209,23 @@ try {
       data.State = 'offline'
     }
     if (location.hash === '#waiting') data.State = 'waiting'
+    if (location.hash === '#resume') {
+      data.State = 'waiting'
+      window.testPhase = 'starting'
+    }
     let service = location.hash === '#upgrade' ? 'upgrade' : location.hash === '#portable' ? 'missing' : ''
     if (service) data.State = 'offline'
-    data.Version = '1.0.0'
+    data.Version = '1.0.2'
     data.Edition = service ? 'Portable' : 'Lab'
     const prefs = { AutoStart: false, CloseToTray: true }
     window.runtime = {
       EventsOn: (event, fn) => {
         if (event === 'release-checked') window.simulateRelease = fn
         if (event === 'tray-change') {
+          window.sessionConnected = () => {
+            data.State = 'connected'
+            fn('')
+          }
           window.simulateTray = (mode) => {
             data.Mode = mode
             data.Revision = (data.Revision || 0) + 1
@@ -231,7 +240,7 @@ try {
         App: {
           CheckUpdate: async (force) => {
             window.forcedUpdateCheck = force
-            return window.mockRelease ?? { Status: 'current', Version: '1.0.0' }
+            return window.mockRelease ?? { Status: 'current', Version: '1.0.2' }
           },
           InstallUpdate: async (version) => {
             window.requestedVersion = version
@@ -244,8 +253,9 @@ try {
               throw new Error('Запрос прав администратора отменён.')
             }
             if (action === 'install' && ['missing', 'upgrade'].includes(service)) {
+              data.State = service === 'upgrade' ? 'waiting' : 'disconnected'
+              window.testPhase = 'starting'
               service = 'installed'
-              data.State = 'disconnected'
             } else if (action === 'remove' && service === 'installed' && data.State === 'disconnected') {
               service = 'missing'
               data.State = 'offline'
@@ -271,6 +281,11 @@ try {
           },
           SetLanguage: async () => {},
           ValidateDNS: async () => {},
+          SetLAN: async (settings) => {
+            if (settings.address === '203.0.113.1') throw Error('Укажите частный IPv4-адрес этого ПК или 127.0.0.1.')
+            data.LAN = { ...settings }
+            if (data.State === 'connected') generation++
+          },
           SetDNS: async (settings) => {
             data.DNS = JSON.parse(JSON.stringify(settings))
             if (data.State === 'connected') generation++
@@ -582,6 +597,42 @@ try {
   await checkDNSAlignment()
   assert.equal(await page.locator('[data-setting=AutoConnect]').count(), 0)
   await shot('settings-ru')
+  const lan = page.locator('[data-lan]')
+  await lan.getByText('Разрешить подключения из LAN', { exact: true }).waitFor()
+  await lan.click()
+  await page.getByRole('heading', { name: 'Разрешить подключения из LAN' }).waitFor()
+  await page.locator('[data-lan-enable][aria-checked=false]').click()
+  await page.getByText(/Активные соединения TUN прервутся/).waitFor()
+  assert.equal(await page.locator('[data-lan-port]').inputValue(), '10808')
+  assert.equal(await page.locator('[data-lan-address]').count(), 0)
+  await shot('lan-default')
+  await page.locator('dialog .primary').click()
+  await lan.getByText('Порт 10808').waitFor()
+  assert.deepEqual(await page.evaluate(async () => (await window.go.main.App.Load()).LAN), {
+    enabled: true, address: '0.0.0.0', port: 10808,
+  })
+  await page.getByRole('status').click()
+  await lan.click()
+  await page.locator('[data-lan-single]').check()
+  await page.locator('[data-lan-address]').fill('203.0.113.1')
+  await page.locator('dialog .primary').click()
+  await page.locator('dialog [role=alert]').filter({ hasText: 'частный IPv4' }).waitFor()
+  await page.locator('[data-lan-address]').fill('172.24.16.1')
+  await page.locator('[data-lan-port]').fill('10818')
+  await page.locator('dialog .primary').click()
+  await lan.getByText('172.24.16.1:10818').waitFor()
+  await page.getByRole('status').click()
+  await lan.click()
+  await shot('lan')
+  await page.locator('[data-lan-enable][aria-checked=true]').click()
+  await page.locator('dialog .primary').click()
+  await lan.getByText('Выкл.').waitFor()
+  await page.getByRole('status').click()
+  await lan.click()
+  await page.locator('[data-lan-enable]').click()
+  assert.equal(await page.locator('[data-lan-address]').inputValue(), '172.24.16.1')
+  assert.equal(await page.locator('[data-lan-port]').inputValue(), '10818')
+  await page.keyboard.press('Escape')
   await page.locator('[data-dns]').click()
   await page.locator('[data-protocol=tls]').click()
   await page.locator('[data-dns-primary] .trigger').click()
@@ -931,6 +982,11 @@ try {
   await click('English')
   await checkDNSAlignment()
   await shot('settings-en')
+  await lan.getByText('Allow connections from LAN', { exact: true }).waitFor()
+  await lan.click()
+  await page.getByRole('switch', { name: 'Allow connections from LAN' }).click()
+  await page.getByText(/listens on all interfaces/).waitFor()
+  await page.keyboard.press('Escape')
   await page.locator('[data-dns]').click()
   await page.getByText(/through the proxy to Google over HTTPS/).waitFor()
   await page.locator('[data-protocol=https]').click()
@@ -987,6 +1043,21 @@ try {
   await page.waitForFunction(() => window.quitClick)
   await click('Обзор')
   await page.locator('[data-routing] b').filter({ hasText: 'Глобальный' }).waitFor()
+  await page.goto(new URL('./ui/dist/index.html#resume', import.meta.url).href)
+  await page.reload()
+  await page.locator('.hero.pending h2').filter({ hasText: 'Подключение…' }).waitFor()
+  assert.ok(await button('Отменить подключение').isEnabled())
+  assert.equal(await page.locator('.power.online').count(), 0)
+  await page.evaluate(() => window.sessionConnected())
+  await page.locator('.hero.active h2').filter({ hasText: 'Подключено' }).waitFor()
+  assert.ok(await button('Отключиться').isEnabled())
+  await click('Отключиться')
+  await page.locator('.hero h2').filter({ hasText: 'Отключено' }).waitFor()
+  await page.evaluate(async () => {
+    await window.go.main.App.Control('connect')
+    window.dispatchEvent(new Event('focus'))
+  })
+  await page.locator('.hero.active h2').filter({ hasText: 'Подключено' }).waitFor({ timeout: 1500 })
   await page.goto(new URL('./ui/dist/index.html#waiting', import.meta.url).href)
   await page.reload()
   await page.locator('.hero p').filter({ hasText: 'Ждём ответа службы' }).waitFor()
@@ -1021,7 +1092,7 @@ try {
   await button('Обновить zakopW · v1.2.0').waitFor()
   await page.evaluate(() => {
     delete window.requestedVersion
-    window.simulateRelease({ Status: 'current', Version: '1.0.0' })
+    window.simulateRelease({ Status: 'current', Version: '1.0.2' })
   })
   await headerUpdate.waitFor({ state: 'detached' })
   await click('Подключения')
@@ -1080,10 +1151,14 @@ try {
   await page.locator('[data-setup]').click()
   await page
     .locator('dialog')
-    .getByText(/для поддержки балансировщиков/)
+    .getByText(/клиент восстановит его автоматически/)
     .waitFor()
   await page.locator('dialog .primary').click()
-  await page.locator('[data-service]').filter({ hasText: 'Служба установлена' }).waitFor()
+  await page.getByRole('status').filter({ hasText: 'Служба обновлена' }).waitFor()
+  await click('Обзор')
+  await page.locator('.hero.pending h2').filter({ hasText: 'Подключение…' }).waitFor()
+  await page.evaluate(() => window.sessionConnected())
+  await page.locator('.hero.active h2').filter({ hasText: 'Подключено' }).waitFor()
   await page.goto(new URL('./ui/dist/index.html#groups', import.meta.url).href)
   await page.reload()
   await click('Подключения')

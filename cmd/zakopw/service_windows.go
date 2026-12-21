@@ -166,7 +166,7 @@ func servicePlanFor(ctx context.Context, a *desk.Activation, dns netip.Addr) (po
 	query, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	return compiledProfile(query, a.Server, func(ep netip.AddrPort, out policy.Object) (policy.Plan, error) {
-		cfg := policy.Config{DNS: a.DNS, Mode: "selective", Resolver: dns, Server: ep, Rules: a.Rules, DomainSyntax: policy.DomainSyntax}
+		cfg := policy.Config{LAN: a.LAN, DNS: a.DNS, Mode: "selective", Resolver: dns, Server: ep, Rules: a.Rules, DomainSyntax: policy.DomainSyntax}
 		if a.Mode == "global" {
 			cfg.Mode, cfg.Rules = "global", nil
 		}

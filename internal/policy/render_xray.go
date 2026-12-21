@@ -120,6 +120,24 @@ func (p Plan) XrayCore(dnsPort int, ordered bool) (Object, error) {
 		dnsOut["rules"] = append(rr, obj{"action": "hijack"})
 	}
 	capture["sniffing"] = obj{"enabled": true, "destOverride": sniff, "ipsExcluded": excludedIPs(pools)}
+	if lan := p.LAN; lan.Enabled {
+		if err := lan.Validate(); err != nil {
+			return nil, err
+		}
+		// Xray's SOCKS inbound also accepts HTTP CONNECT. Explicit proxy
+		// clients use the selected upstream, independent of TUN capture rules.
+		in = append(in, obj{"tag": "lan", "protocol": "socks", "listen": lan.Address, "port": lan.Port,
+			"settings": obj{"auth": "noauth", "udp": false}})
+		sources := []string{"127.0.0.1/32"}
+		if lan.Address != "127.0.0.1" {
+			sources = append(sources, "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+		}
+		out = append(out, obj{"tag": "lan-reject", "protocol": "blackhole"})
+		rules = append([]obj{
+			{"type": "field", "inboundTag": []string{"lan"}, "sourceIP": sources, "outboundTag": "upstream"},
+			{"type": "field", "inboundTag": []string{"lan"}, "outboundTag": "lan-reject"},
+		}, rules...)
+	}
 	if b := p.Balance; b != nil {
 		// Keep upstream for metering and DNS dialerProxy. Loopback redispatches
 		// only to the pool rule. An unmatched dispatch must never recurse or go direct.

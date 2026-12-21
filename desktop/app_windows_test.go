@@ -172,6 +172,48 @@ func TestStoredRoutingMode(t *testing.T) {
 	}
 }
 
+func TestLANProxySettings(t *testing.T) {
+	a := &App{root: t.TempDir(), ctx: t.Context()}
+	if s, err := a.Load(); err != nil || s.LAN.Enabled {
+		t.Fatal("LAN enabled by default", err)
+	}
+	lan := policy.LANProxy{Enabled: true, Address: "172.20.16.1", Port: 10808}
+	if err := a.SetLAN(lan); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetMode("global"); err != nil {
+		t.Fatal(err)
+	}
+	file, err := a.settingsFile("ru", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(file)
+	if err != nil || strings.Contains(string(raw), lan.Address) || strings.Contains(string(raw), `"lan"`) {
+		t.Fatal("export included local listener")
+	}
+	file.Mode = "selective"
+	if err := a.ApplySettings(file, false); err != nil {
+		t.Fatal(err)
+	}
+	bad := lan
+	bad.Address = "203.0.113.1"
+	if a.SetLAN(bad) == nil {
+		t.Fatal("public address accepted")
+	}
+	fresh := &App{root: a.root, ctx: t.Context()}
+	if s, err := fresh.Load(); err != nil || s.LAN != lan || s.Mode != "selective" {
+		t.Fatal("LAN lost on reload", err)
+	}
+	lan.Enabled = false
+	if err := fresh.SetLAN(lan); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := a.Load(); err != nil || s.LAN != lan || s.LAN.Active() != (policy.LANProxy{}) {
+		t.Fatal("disabled listener", err)
+	}
+}
+
 func TestSharedDNS(t *testing.T) {
 	a := App{root: t.TempDir(), ctx: t.Context()}
 	r := Rules{{Name: "Keep", Action: "proxy", Domains: []string{"discord"}}}

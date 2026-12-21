@@ -120,7 +120,8 @@ func TestReleaseLookup(t *testing.T) {
 			t.Fatal("unsafe redirect")
 		}
 	}
-	if serviceCompatibility("0.18.0") != "upgrade" || serviceCompatibility(minimumNetwork) != "installed" || serviceCompatibility("bad") != "conflict" {
+	if serviceCompatibility("0.18.0") != "upgrade" || serviceCompatibility("1.0.1") != "upgrade" ||
+		serviceCompatibility(minimumNetwork) != "installed" || serviceCompatibility("bad") != "conflict" {
 		t.Fatal("network version")
 	}
 }

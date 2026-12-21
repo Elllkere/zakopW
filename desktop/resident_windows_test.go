@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 	"unsafe"
+
+	"zakopw/internal/desk"
 )
 
 func TestRecoveryPlan(t *testing.T) {
@@ -48,6 +50,42 @@ func TestRecoveryPlan(t *testing.T) {
 		t.Fatal("did not reset")
 	}
 }
+func TestFirstSnapshotRestoresSessionOnce(t *testing.T) {
+	if !desk.ControlDisabled() {
+		t.Skip("requires an isolated controller")
+	}
+	for _, order := range []string{"snapshot first", "tray first"} {
+		t.Run(order, func(t *testing.T) {
+			a := &App{root: t.TempDir()}
+			calls := 0
+			a.pendingRestore = func() {
+				calls++
+				a.waitPhase.Store("starting")
+				a.wanted.Store(true)
+			}
+			trayReady := func() {
+				a.mu.Lock()
+				defer a.mu.Unlock()
+				a.restoreStartupLocked()
+			}
+			if order == "tray first" {
+				trayReady()
+			}
+			s, err := a.Load()
+			if err != nil || s.State != "waiting" || a.WaitPhase() != "starting" {
+				t.Fatalf("first snapshot: %q, phase %q, err %v", s.State, a.WaitPhase(), err)
+			}
+			a.wanted.Store(false)
+			if order == "snapshot first" {
+				trayReady()
+			}
+			if _, err := a.Load(); err != nil || calls != 1 || a.wanted.Load() {
+				t.Fatalf("restore ran %d times, err %v", calls, err)
+			}
+		})
+	}
+}
+
 func TestStartupPolling(t *testing.T) {
 	a := new(App)
 	a.wanted.Store(true)

@@ -28,6 +28,7 @@ const maxActivation = 2 << 20
 // The service never opens the user's database or accepts an executable,
 // a configuration filename, a raw xray object or a subscription URL.
 type Activation struct {
+	LAN    policy.LANProxy    `json:",omitzero"`
 	DNS    policy.DNSSettings `json:",omitzero"`
 	Mode   string             `json:",omitempty"`
 	Server profiles.Server
@@ -85,7 +86,7 @@ func dialService(ctx context.Context, pid uint32) (net.Conn, error) {
 }
 
 func (a *Activation) ValidMode() bool {
-	if a == nil || a.Rules == nil || !a.DNS.Valid() {
+	if a == nil || a.Rules == nil || !a.DNS.Valid() || a.LAN.Validate() != nil {
 		return false
 	}
 	return a.Mode == "" || a.Mode == "selective" || (a.Mode == "global" && len(a.Rules) == 0)

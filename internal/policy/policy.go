@@ -30,6 +30,7 @@ func (c Config) FakeRange4() string {
 }
 
 type Config struct {
+	LAN          LANProxy       `json:"lan,omitzero"`
 	DNS          DNSSettings    `json:"dns,omitzero"`
 	DomainSyntax string         `json:"domain_syntax,omitempty"`
 	Rules        []Rule         `json:"rules,omitempty"`
@@ -152,6 +153,9 @@ func (ps Prefixes) CoveringBits(a netip.Addr) int {
 }
 
 func Compile(c Config) (Plan, error) {
+	if err := c.LAN.Validate(); err != nil {
+		return Plan{}, err
+	}
 	if err := c.DNS.Validate(); err != nil {
 		return Plan{}, err
 	}

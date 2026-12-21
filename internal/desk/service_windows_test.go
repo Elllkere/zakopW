@@ -110,6 +110,38 @@ func TestActivationModes(t *testing.T) {
 	}
 }
 
+func TestLANFrame(t *testing.T) {
+	a := Activation{Server: profiles.Server{Scheme: "socks5", Host: "203.0.113.8", Port: 1080}, Rules: []policy.Rule{}}
+	for _, test := range []struct {
+		address string
+		port    int
+		valid   bool
+	}{
+		{"127.0.0.1", 10808, true}, {"172.24.16.1", 1024, true}, {"192.168.1.1", 65535, true},
+		{"0.0.0.0", 10808, true}, {"::", 10808, false}, {"::ffff:10.0.0.1", 10808, false},
+		{"example.org", 10808, false}, {"203.0.113.1", 10808, false}, {"172.31.254.1", 10808, false},
+		{"10.0.0.1", 53, false}, {"10.0.0.1", 65536, false}, {"", 10808, false},
+	} {
+		a.LAN = policy.LANProxy{Enabled: true, Address: test.address, Port: test.port}
+		if _, err := encodeActivation(&a); (err == nil) != test.valid {
+			t.Fatal("send", test, err)
+		}
+		data, err := json.Marshal(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var b bytes.Buffer
+		if err = binary.Write(&b, binary.LittleEndian, uint32(len(data))); err != nil {
+			t.Fatal(err)
+		}
+		b.Write(data)
+		got, err := receiveActivation(&b)
+		if (err == nil) != test.valid || (err == nil && got.LAN != a.LAN) {
+			t.Fatal("receive", test, err)
+		}
+	}
+}
+
 func TestDNSFrame(t *testing.T) {
 	a := Activation{Server: profiles.Server{Scheme: "socks5", Host: "203.0.113.8", Port: 1080}, Rules: []policy.Rule{}, DNS: policy.DNSSettings{Protocol: "https", Provider: "google", Route: "proxy", Fallback: true}}
 	for _, valid := range []bool{true, false} {

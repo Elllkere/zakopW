@@ -214,6 +214,16 @@ func TestNativeWindow(t *testing.T) {
     const app=window.go.main.App;
     for(let i=0;i<60&&!['Не выбрано подключение','No connection selected'].includes(document.querySelector('.hero p')?.textContent.trim());i++) await new Promise(r=>setTimeout(r,100));
     if(!document.querySelector('.power:disabled')||!['Отключено','Disconnected'].includes(document.querySelector('.hero h2').textContent.trim()))throw Error("Vue did not load");
+    if((await app.Load()).LAN.enabled)throw Error('LAN enabled by default');
+    document.querySelectorAll('nav button')[6].click();await Promise.resolve();
+    document.querySelector('[data-lan]').click();await Promise.resolve();
+    document.querySelector('[data-lan-enable]').click();await Promise.resolve();
+    if(document.querySelector('[data-lan-address]'))throw Error('LAN requires an address');
+    document.querySelector('dialog .primary').click();
+    for(let i=0;i<50&&document.querySelector('dialog[open]');i++)await new Promise(r=>setTimeout(r,50));
+    const lan=(await app.Load()).LAN;
+    if(!lan.enabled||lan.address!=='0.0.0.0'||lan.port!==10808)throw Error('LAN defaults did not persist');
+    await app.SetLAN({...lan,enabled:false});
     if(window.testPickerCancel){
      const pause=()=>new Promise(resolve=>setTimeout(resolve,70));
      document.querySelectorAll('nav button')[5].click();await pause();

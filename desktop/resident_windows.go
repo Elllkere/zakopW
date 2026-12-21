@@ -65,7 +65,11 @@ func (a *App) monitor(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			waiting := a.WaitPhase() != ""
 			a.monitorOnce(ctx)
+			if waiting != (a.WaitPhase() != "") && ctx.Err() == nil {
+				runtime.EventsEmit(a.ctx, "tray-change", "")
+			}
 			ticker.Reset(a.monitorInterval())
 		}
 	}
@@ -208,7 +212,7 @@ func (a *App) resumeSession() bool {
 	return e == nil && string(raw) == "on"
 }
 
-// Called under a.mu on both manual and sign-in launches.
+// Called under a.mu at startup and after updating the service in Settings.
 func (a *App) restoreSession() {
 	if a.Status() == "connected" {
 		a.wanted.Store(true)
@@ -235,12 +239,25 @@ func (a *App) restoreSession() {
 	_ = a.rememberSession(false)
 }
 
+// The first UI snapshot can arrive while OnDomReady is registering the tray.
+// Whichever takes mu first establishes the session intent for both.
+func (a *App) restoreStartupLocked() {
+	if a.pendingRestore != nil {
+		a.pendingRestore()
+		a.pendingRestore = nil
+	}
+}
+
 func resident(opts *options.App, hidden bool) {
 	a := opts.Bind[0].(*App)
 	prefs := readPreferences()
 	a.hideOnClose.Store(prefs.CloseToTray)
 	opts.StartHidden = hidden
 	ready := opts.OnDomReady
+	monitor := !desk.ControlDisabled() && (layout.Portable || desk.CanControl())
+	if monitor {
+		a.pendingRestore = a.restoreSession
+	}
 	ctx, stop := context.WithCancel(context.Background())
 	var once sync.Once
 	opts.OnDomReady = func(window context.Context) {
@@ -248,9 +265,9 @@ func resident(opts *options.App, hidden bool) {
 			if !a.tray.start(a, opts.Title) && hidden {
 				a.show()
 			}
-			if !desk.ControlDisabled() && (layout.Portable || desk.CanControl()) {
+			if monitor {
 				a.mu.Lock()
-				a.restoreSession()
+				a.restoreStartupLocked()
 				a.mu.Unlock()
 				go a.monitor(ctx)
 				if layout.Portable {

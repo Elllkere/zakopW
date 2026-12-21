@@ -130,6 +130,7 @@ export type SettingsFile = {
   preferences: Preferences
 }
 export type ServiceState = '' | 'missing' | 'installed' | 'conflict' | 'upgrade'
+export type LANProxy = { enabled: boolean; address: string; port: number }
 export type ReleaseInfo = {
   Status: 'current' | 'available' | 'failed' | 'invalid' | 'empty' | 'unavailable'
   Version: string
@@ -149,6 +150,7 @@ type Desktop = {
   SetLanguage(language: string): Promise<void>
   ValidateDNS(settings: DNS): Promise<void>
   SetDNS(settings: DNS): Promise<void>
+  SetLAN(settings: LANProxy): Promise<void>
   SetMode(mode: Mode): Promise<void>
   Revision(): Promise<number>
   ActiveCountry(id: string): Promise<string>
@@ -186,6 +188,7 @@ type Desktop = {
     UpgradePending: boolean
 
     Revision: number
+    LAN: LANProxy
     DNS: DNS
     Mode: Mode
     Rules: Rules

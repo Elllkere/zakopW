@@ -4,6 +4,7 @@ import (
 	"context"
 	"golang.org/x/sys/windows/svc"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 	"zakopw/internal/desk"
@@ -74,6 +75,42 @@ func TestServiceActivation(t *testing.T) {
 	a.Server.Scheme = "direct"
 	if a.Server.ValidForService() {
 		t.Fatal("unexpected outbound type")
+	}
+}
+
+func TestLANActivation(t *testing.T) {
+	for _, mode := range []string{"selective", "global"} {
+		for _, address := range []string{"0.0.0.0", "127.0.0.1", "10.0.2.15"} {
+			lan := policy.LANProxy{Enabled: true, Address: address, Port: 10808}
+			a := desk.Activation{LAN: lan, Mode: mode, Server: serviceFixture(), Rules: []policy.Rule{}}
+			if mode == "selective" {
+				a.Rules = append(a.Rules, policy.Rule{Action: "direct", Domains: []string{"example.org"}})
+			}
+			p, err := servicePlanFor(t.Context(), &a, netip.MustParseAddr("10.0.2.3"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			core, err := p.XrayCore(53, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			in := core["inbounds"].([]policy.Object)
+			last := in[len(in)-1]
+			if last["listen"] != address || last["port"] != lan.Port || last["protocol"] != "socks" ||
+				last["tag"] != "lan" || last["settings"].(policy.Object)["udp"] != false {
+				t.Fatal("wrong listener")
+			}
+			rows := core["routing"].(policy.Object)["rules"].([]policy.Object)
+			sources := []string{"127.0.0.1/32"}
+			if address != "127.0.0.1" {
+				sources = append(sources, "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+			}
+			if !slices.Equal(rows[0]["sourceIP"].([]string), sources) ||
+				rows[0]["outboundTag"] != "upstream" || rows[1]["outboundTag"] != "lan-reject" ||
+				rows[0]["inboundTag"].([]string)[0] != "lan" || rows[1]["inboundTag"].([]string)[0] != "lan" {
+				t.Fatal("LAN access rules")
+			}
+		}
 	}
 }
 

@@ -81,6 +81,7 @@ func (a *App) SetupNetwork(action string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	state := a.NetworkService()
+	upgrading := state == "upgrade"
 	if a.wanted.Load() || a.exiting.Load() || a.Status() == "connected" ||
 		!((action == "install" && (state == "missing" || state == "upgrade")) || (action == "remove" && state == "installed")) {
 		return setupError
@@ -94,6 +95,11 @@ func (a *App) SetupNetwork(action string) error {
 		return setupError
 	}
 	a.upgradePending = false
+	// A manual upgrade unblocks the restore skipped at startup. The updater
+	// runs before Wails starts and will use the normal startup path instead.
+	if upgrading && a.ctx != nil && !a.exiting.Load() && a.resumeSession() {
+		a.restoreSession()
+	}
 	a.revision.Add(1)
 	return nil
 }

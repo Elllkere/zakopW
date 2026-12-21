@@ -66,6 +66,7 @@ import {
   type ServiceState,
   type SettingsFile,
   type Mode,
+  type LANProxy,
   type DNS,
   type DNSProvider,
   type ReleaseInfo,
@@ -257,6 +258,7 @@ async function togglePref(name: keyof Preferences) {
   }
 }
 const phase = ref('')
+const waitTitle = computed(() => (phase.value === 'starting' ? t.value.connecting : t.value.waiting))
 const waitMessage = computed(
   () =>
     ({
@@ -273,6 +275,21 @@ const catalogRows = ref<Entry[]>([]),
   entries = computed(() => catalogRows.value.filter((e) => !e.SourceOnly)),
   chosen = computed(() => entries.value.find((s) => s.Selected))
 const mode = ref<Mode>('selective')
+const defaultLAN: LANProxy = { enabled: false, address: '0.0.0.0', port: 10808 }
+const lan = ref<LANProxy>({ ...defaultLAN })
+const nextLAN = ref({ ...lan.value })
+const singleAddress = ref(false)
+const lanSettings = computed<LANProxy>(() =>
+  nextLAN.value.enabled
+    ? { ...nextLAN.value, address: singleAddress.value ? nextLAN.value.address : defaultLAN.address }
+    : { ...lan.value, enabled: false },
+)
+const lanChanged = computed(
+  () =>
+    lanSettings.value.enabled !== lan.value.enabled ||
+    lanSettings.value.address !== lan.value.address ||
+    lanSettings.value.port !== lan.value.port,
+)
 const dns = ref<DNS>({
   protocol: '',
   provider: '',
@@ -866,6 +883,10 @@ async function open(kind: string, n = '', v = '') {
   createSourceGroup.value = false
   deleteMembers.value = false
   nextMode.value = mode.value
+  if (kind === 'lan') {
+    singleAddress.value = lan.value.address !== defaultLAN.address
+    nextLAN.value = { ...lan.value, address: singleAddress.value ? lan.value.address : '' }
+  }
   nextDNS.value = { ...dns.value }
   const plan = kind === 'schedule' ? schedule(n) : undefined
   originalSource.value = kind === 'schedule' ? n : ''
@@ -906,6 +927,7 @@ async function load() {
   upgradePending.value = data.UpgradePending
   service.value = (await api.NetworkService?.()) ?? ''
   updateCatalog(data)
+  lan.value = data.LAN.port ? data.LAN : { ...defaultLAN }
   if (data.DNS) dns.value = data.DNS
   mode.value = data.Mode ?? 'selective'
   rules.value = data.Rules
@@ -1069,7 +1091,7 @@ function submit() {
       go(6)
       return nextTick(() => serviceRow.value?.scrollIntoView({ block: 'center' }))
     case 'serviceSetup':
-      return perform(() => api!.SetupNetwork('install'), 'serviceInstalled')
+      return perform(() => api!.SetupNetwork('install'), service.value === 'upgrade' ? 'serviceUpdated' : 'serviceInstalled')
     case 'serviceDelete':
       return perform(() => api!.SetupNetwork('remove'), 'serviceRemoved')
     case 'quitApp':
@@ -1090,6 +1112,14 @@ function submit() {
       return commitRule()
     case 'provider':
       return commitProvider()
+    case 'lan': {
+      if (!lanChanged.value) return close()
+      if (nextLAN.value.enabled && singleAddress.value && nextLAN.value.address === defaultLAN.address) {
+        problem.value = t.value.lanSingleRequired
+        return
+      }
+      return perform(() => api!.SetLAN(lanSettings.value), 'lanSaved')
+    }
     case 'dns':
       if (!dnsChanged.value) return close()
       return perform(() => api!.SetDNS(nextDNS.value), 'updated')
@@ -1152,6 +1182,7 @@ async function browse() {
   }
 }
 const titles = computed<Record<string, string>>(() => ({
+  lan: t.value.lanEnable,
   provider: editingDNS.value ? t.value.dnsEdit : t.value.dnsNew,
   dns: t.value.dnsTitle,
   installRelease: t.value.updateInstall + ' v' + name.value,
@@ -1175,6 +1206,7 @@ const titles = computed<Record<string, string>>(() => ({
   reload: t.value.reloadQuestion,
 }))
 const labels = computed<Record<string, string>>(() => ({
+  lan: t.value.apply,
   remove: t.value.remove,
   group: t.value.save,
   move: t.value.save,
@@ -1221,6 +1253,7 @@ onMounted(async () => {
   } catch (e) {
     notify(errorMessage(e), true)
   }
+  window.addEventListener('focus', refreshStatus)
   let idleTicks = 0
   tick = window.setInterval(() => {
     if (waiting.value || ++idleTicks >= 8) {
@@ -1230,14 +1263,14 @@ onMounted(async () => {
   }, 500)
 })
 async function refreshStatus() {
-  if (checking || busy.value || !api) return
+  if (checking || busy.value || !ready.value || !api) return
   checking = true
   try {
-    if (waiting.value) phase.value = (await api.WaitPhase?.()) ?? ''
     const next = await api.Status()
-    if (next !== 'waiting') phase.value = ''
-    if (service.value && !busy.value) service.value = (await api.NetworkService?.()) ?? ''
-    if (!busy.value && next !== state.value) {
+    const nextPhase = next === 'waiting' ? ((await api.WaitPhase?.()) ?? '') : ''
+    if (busy.value) return
+    phase.value = nextPhase
+    if (next !== state.value) {
       state.value = next
       powerError.value = undefined
       log(
@@ -1250,6 +1283,7 @@ async function refreshStatus() {
               : 'disconnected',
       )
     }
+    if (service.value) service.value = (await api.NetworkService?.()) ?? ''
     if (!busy.value && revision.value !== (await api.Revision())) {
       const previous = revision.value
       const data = await api.Load()
@@ -1270,6 +1304,7 @@ onUnmounted(() => {
   stopTray?.()
   stopReleases?.()
   window.removeEventListener('keydown', shortcut)
+  window.removeEventListener('focus', refreshStatus)
   stopChecks()
   clearInterval(tick)
   clearTimeout(hide)
@@ -1380,11 +1415,11 @@ onUnmounted(() => {
                 !ready
                   ? t.noData
                   : powering
-                    ? connected
+                    ? connected || waiting
                       ? t.disconnecting
                       : t.connecting
                     : waiting
-                      ? t.waiting
+                      ? waitTitle
                       : connected
                         ? t.connected
                         : t.disconnected
@@ -1948,6 +1983,17 @@ onUnmounted(() => {
             >
             <ChevronRight :size="18" />
           </button>
+          <button type="button" class="item dns-open" data-lan :disabled="!ready || busy" @click="open('lan')">
+            <Cable />
+            <div>
+              <b>{{ t.lanEnable }}</b><small>{{ t.lanHint }}</small>
+            </div>
+            <b class="push" v-if="lan.enabled">
+              {{ lan.address === defaultLAN.address ? t.editPort + ' ' + lan.port : lan.address + ':' + lan.port }}
+            </b>
+            <b class="push" v-else>{{ t.fileOff }}</b>
+            <ChevronRight :size="18" />
+          </button>
           <div v-for="option in options" :key="option.key" class="item">
             <component :is="option.icon" />
             <div>
@@ -2015,7 +2061,7 @@ onUnmounted(() => {
               ><small>{{ edition === 'Lab' ? t.labOnly : t.installedHint }}</small>
             </div>
             <b class="push">{{
-              waiting ? t.waiting : state === 'offline' ? t.notAvailable : connected ? t.online : t.ready
+              waiting ? waitTitle : state === 'offline' ? t.notAvailable : connected ? t.online : t.ready
             }}</b>
           </div>
           <div class="item" v-if="edition === 'Portable'" data-app-update>
@@ -2325,6 +2371,56 @@ onUnmounted(() => {
               <Trash2 :size="16" />{{ t.dnsRemove }}
             </button>
           </div>
+        </template>
+        <template v-else-if="dialog === 'lan'">
+          <div class="row">
+            <b>{{ t.lanHint }}</b>
+            <button
+              type="button"
+              data-lan-enable
+              role="switch"
+              class="pref-switch push"
+              :aria-label="t.lanEnable"
+              :aria-checked="nextLAN.enabled"
+              :disabled="busy"
+              @click="nextLAN.enabled = !nextLAN.enabled; problem = ''"
+            ></button>
+          </div>
+          <small>{{ t.lanScope }}</small>
+          <template v-if="nextLAN.enabled">
+            <label class="row fixed-hours">
+              {{ t.lanPort }}
+              <input
+                data-lan-port
+                v-model.number="nextLAN.port"
+                type="number"
+                required
+                min="1024"
+                max="65535"
+                :disabled="busy"
+              />
+            </label>
+            <label class="row follow">
+              <input type="checkbox" data-lan-single v-model="singleAddress" :disabled="busy" @change="problem = ''" />
+              {{ t.lanSingle }}
+            </label>
+            <label v-if="singleAddress">
+              {{ t.lanAddress }}
+              <input
+                data-lan-address
+                v-model.trim="nextLAN.address"
+                required
+                maxlength="15"
+                placeholder="192.168.1.10"
+                autocomplete="off"
+                spellcheck="false"
+                :disabled="busy"
+              />
+            </label>
+            <small v-else>{{ t.lanAll }}</small>
+            <div class="explain"><AlertTriangle :size="17" />{{ t.lanWarning }}</div>
+          </template>
+          <p v-if="connected && lanChanged">{{ t.reloadHint }}</p>
         </template>
         <template v-else-if="dialog === 'dns'">
           <div class="dns-fields">

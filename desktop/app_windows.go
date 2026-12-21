@@ -32,6 +32,7 @@ type App struct {
 	english, hideOnClose, exiting, allowQuit, wanted atomic.Bool
 	recovery                                         recoveryPlan
 	tray                                             trayWindow
+	pendingRestore                                   func()
 	beforeConnect                                    bool
 	cancelRefresh                                    context.CancelFunc
 	manualRefresh                                    bool
@@ -42,10 +43,12 @@ type App struct {
 }
 type Rules []policy.Rule
 type routing struct {
+	LAN  policy.LANProxy    `json:"lan,omitzero"`
 	Mode string             `json:"mode"`
 	DNS  policy.DNSSettings `json:"dns,omitzero"`
 }
 type Snapshot struct {
+	LAN            policy.LANProxy
 	Version        string
 	UpgradePending bool
 	Edition        string
@@ -91,6 +94,7 @@ func (a *App) readRules(opts *routing) (Rules, error) {
 		return nil, invalidMode
 	}
 	if opts != nil {
+		opts.LAN = cfg.LAN
 		opts.DNS = cfg.DNS
 		if cfg.Mode != "" {
 			opts.Mode = cfg.Mode
@@ -128,13 +132,14 @@ func (a *App) readRules(opts *routing) (Rules, error) {
 func (a *App) Load() (Snapshot, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.restoreStartupLocked()
 	var s Snapshot
 	var e error
 	var opts routing
 	if s.Rules, e = a.readRules(&opts); e != nil {
 		return s, e
 	}
-	s.Mode, s.DNS = opts.Mode, opts.DNS
+	s.Mode, s.DNS, s.LAN = opts.Mode, opts.DNS, opts.LAN
 	if s.Entries, s.Groups, e = a.catalogView(); e != nil {
 		return s, e
 	}
@@ -182,7 +187,7 @@ func (a *App) apply(action string) (string, error) {
 		if opts.Mode == "global" {
 			r = Rules{}
 		}
-		return &desk.Activation{Mode: opts.Mode, DNS: opts.DNS.Active(), Server: s, Rules: r}, nil
+		return &desk.Activation{Mode: opts.Mode, LAN: opts.LAN.Active(), DNS: opts.DNS.Active(), Server: s, Rules: r}, nil
 	})
 	if err == nil {
 		a.tray.update(state, mode)
@@ -423,6 +428,9 @@ func (a *App) store(r Rules) error { return a.storeProfile(routing{Mode: "select
 var invalidMode = errors.New("Неизвестный режим работы.")
 
 func (a *App) storeProfile(opts routing, r Rules) error {
+	if err := opts.LAN.Validate(); err != nil {
+		return err
+	}
 	if opts.Mode != "global" && opts.Mode != "selective" {
 		return invalidMode
 	}
@@ -485,6 +493,9 @@ func (a *App) ValidateDNS(settings policy.DNSSettings) error { return settings.V
 func (a *App) SetDNS(settings policy.DNSSettings) error {
 	return a.changeRouting(func(opts *routing) { opts.DNS = settings })
 }
+func (a *App) SetLAN(settings policy.LANProxy) error {
+	return a.changeRouting(func(opts *routing) { opts.LAN = settings })
+}
 
 func (a *App) changeRouting(edit func(*routing)) error {
 	a.mu.Lock()
@@ -504,10 +515,12 @@ func (a *App) changeRouting(edit func(*routing)) error {
 
 // Called under a.mu. Imports and live changes share the same restart and rollback.
 func (a *App) commitRouting(previous routing, old Rules, opts routing, r Rules, rulesChanged bool) error {
-	if !rulesChanged && opts.Mode == previous.Mode && opts.DNS.Equal(previous.DNS) {
+	if !rulesChanged && opts.Mode == previous.Mode && opts.DNS.Equal(previous.DNS) && opts.LAN == previous.LAN {
 		return nil
 	}
-	connected := ((rulesChanged && opts.Mode == "selective") || opts.Mode != previous.Mode || !opts.DNS.Active().Equal(previous.DNS.Active())) && a.Status() == "connected"
+	restart := (rulesChanged && opts.Mode == "selective") || opts.Mode != previous.Mode ||
+		!opts.DNS.Active().Equal(previous.DNS.Active()) || opts.LAN.Active() != previous.LAN.Active()
+	connected := restart && a.Status() == "connected"
 	if err := a.storeProfile(opts, r); err != nil {
 		return err
 	}
