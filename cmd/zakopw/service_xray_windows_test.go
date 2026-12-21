@@ -41,7 +41,7 @@ func TestDesktopServiceTransports(t *testing.T) {
 			}
 			if core := os.Getenv("ZAKOPW_XRAY_VALIDATE"); core != "" {
 				cmd := exec.Command(core, append([]string{"run", "-test"}, argv[1:]...)...)
-				cmd.Stdin = bytes.NewReader(validationRoots(raw))
+				cmd.Stdin = bytes.NewReader(validationRoots(core, raw))
 				if output, err := cmd.CombinedOutput(); err != nil {
 					t.Fatalf("%s %s: %v %s", mode, s.Transport, err, output)
 				}
@@ -115,7 +115,7 @@ func TestDesktopServiceProtocols(t *testing.T) {
 					t.Fatal(err)
 				}
 				cmd := exec.Command(core, append([]string{"run", "-test"}, argv[1:]...)...)
-				cmd.Stdin = bytes.NewReader(validationRoots(raw))
+				cmd.Stdin = bytes.NewReader(validationRoots(core, raw))
 				if output, err := cmd.CombinedOutput(); err != nil {
 					t.Fatalf("%s %s: %v %s", mode, test.protocol, err, output)
 				}
@@ -217,7 +217,7 @@ func TestDesktopBalance(t *testing.T) {
 		}
 		if core := os.Getenv("ZAKOPW_XRAY_VALIDATE"); core != "" {
 			cmd := exec.Command(core, append([]string{"run", "-test"}, argv[1:]...)...)
-			cmd.Stdin = bytes.NewReader(validationRoots(raw))
+			cmd.Stdin = bytes.NewReader(validationRoots(core, raw))
 			if output, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("%s: %v %s", mode, err, output)
 			}

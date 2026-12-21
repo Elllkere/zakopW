@@ -75,7 +75,7 @@ func TestTrialDNSConfig(t *testing.T) {
 						t.Fatal(err)
 					}
 					cmd := exec.Command(core, "run", "-test", "-config", "stdin:", "-format", "json")
-					cmd.Stdin = bytes.NewReader(validationRoots(b))
+					cmd.Stdin = bytes.NewReader(validationRoots(core, b))
 					if output, err := cmd.CombinedOutput(); err != nil {
 						t.Fatalf("%s %s %s: %v %s", mode, proto, route, err, output)
 					}

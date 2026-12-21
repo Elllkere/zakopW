@@ -2,13 +2,13 @@ package main
 
 import (
 	"bytes"
-
 	"encoding/base64"
 	"encoding/json"
 	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -17,10 +17,22 @@ import (
 	"zakopw/internal/profiles"
 )
 
-func validationRoots(raw []byte) []byte {
+// Validate against the same CA bundle that ships alongside the tested core.
+func validationRoots(core string, raw []byte) []byte {
 	from, _ := json.Marshal(layout.XrayRoots())
-	to, _ := json.Marshal("C:/Program Files/Git/mingw64/etc/ssl/certs/ca-bundle.crt")
+	to, _ := json.Marshal(filepath.Join(filepath.Dir(core), "roots.pem"))
 	return bytes.ReplaceAll(raw, from, to)
+}
+
+func TestValidationRoots(t *testing.T) {
+	raw, _ := json.Marshal(map[string]string{"certificateFile": layout.XrayRoots(), "other": "fixture.pem"})
+	var got map[string]string
+	if err := json.Unmarshal(validationRoots(`D:\Portable build\bin\xray.exe`, raw), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["certificateFile"] != `D:\Portable build\bin\roots.pem` || got["other"] != "fixture.pem" {
+		t.Fatal("expected the packaged CA bundle next to Xray")
+	}
 }
 
 func TestTrialOrdered(t *testing.T) {
@@ -144,10 +156,9 @@ func TestTrialConfig(t *testing.T) {
 					if tls["security"] != "tls" || tls["sockopt"].(policy.Object)["dialerProxy"] != "upstream" {
 						t.Fatal("unprotected DoH")
 					}
-					raw = validationRoots(raw)
 				}
 				cmd := exec.Command(core, append([]string{"run", "-test"}, argv[1:]...)...)
-				cmd.Stdin = bytes.NewReader(raw)
+				cmd.Stdin = bytes.NewReader(validationRoots(core, raw))
 				if output, err := cmd.CombinedOutput(); err != nil {
 					t.Fatalf("fixture %s %s: %v %s", mode, v.Network, err, output)
 				}
