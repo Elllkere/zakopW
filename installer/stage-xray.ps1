@@ -2,9 +2,10 @@
 param([Parameter(Mandatory)][string]$Payload,[string]$XrayDirectory='E:\v2rayN\bin\xray',[switch]$Installed)
 $ErrorActionPreference='Stop'
 $coreDir=New-Item -ItemType Directory -Force "$payload/bin"
-& ./lab/xray/build.ps1 -Destination $coreDir.FullName -Rules -Desktop -Installed:$Installed
+& ./internal/xray/build.ps1 -Destination $coreDir.FullName -Rules -Desktop -Installed:$Installed
 Copy-Item -LiteralPath "$XrayDirectory/wintun.dll","$XrayDirectory/LICENSE-Wintun" -Destination $coreDir.FullName -Force
-Copy-Item -LiteralPath 'C:/Program Files/Git/mingw64/etc/ssl/certs/ca-bundle.crt' -Destination "$payload/bin/roots.pem" -Force
+$bundle=if(Test-Path -LiteralPath "$XrayDirectory/roots.pem"){"$XrayDirectory/roots.pem"}else{'C:/Program Files/Git/mingw64/etc/ssl/certs/ca-bundle.crt'}
+Copy-Item -LiteralPath $bundle -Destination "$payload/bin/roots.pem" -Force
 $hashes=@{
     'xray.exe'=$(if($Installed){'3BD6E4F65A26213E23810AD9A2CD1DA67CE725ACC9545671A9B58452C74FF017'}else{'57D207AFC3D87F867F22FEADB9275DA62AF031CCFEBF873DABE425AC9D36691C'})
     'wintun.dll'='E5DA8447DC2C320EDC0FC52FA01885C103DE8C118481F683643CACC3220DAFCE'

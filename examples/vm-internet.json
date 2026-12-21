@@ -1,7 +1,0 @@
-{
-  "mode": "selective",
-  "server": "10.77.0.2:1080",
-  "resolver": "10.77.0.53",
-  "fake_ipv4": "192.0.2.0/24",
-  "domains": ["discord.com", "gateway.discord.gg", "www.google.com", "cloudflare-quic.com"]
-}

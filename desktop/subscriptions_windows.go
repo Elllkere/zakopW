@@ -71,7 +71,7 @@ func (a *App) refreshDueLocked(parent context.Context, startup bool) {
 			return
 		}
 		a.mu.Unlock()
-		commit := a.formats.PrepareRefresh(ctx, desk.DB(a.root), name, now)
+		commit := profiles.PrepareRefresh(ctx, desk.DB(a.root), name, now)
 		a.mu.Lock()
 		if ctx.Err() == context.Canceled || !a.canRefresh(startup) {
 			return

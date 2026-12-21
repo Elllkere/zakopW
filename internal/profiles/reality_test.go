@@ -92,3 +92,15 @@ func TestRealitySubset(t *testing.T) {
 		t.Fatal("mixed source replaced a complete catalog")
 	}
 }
+
+func TestRealityTransportMatch(t *testing.T) {
+	for _, opts := range []string{"grpc&serviceName=demo", "xhttp&path=%2Fdemo"} {
+		link := strings.Replace(hybridVL, "type=tcp", "type="+opts, 1)
+		if got, err := findReality([]byte(link), link); err != nil || got != link {
+			t.Fatal("missing Xray transport")
+		}
+		if _, err := findReality([]byte(strings.Replace(link, "demo", "other", 1)), link); err == nil {
+			t.Fatal("matched different transport options")
+		}
+	}
+}

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { CheckResult } from './api'
 import { vSmoothDialog } from './smoothDialog'
 import { appError, language, t, setLanguage, translateError } from './i18n'
 import { computed, ref, watch, onMounted, onUnmounted, nextTick } from 'vue'
@@ -25,6 +26,7 @@ import {
   Sun,
   Moon,
   RefreshCw,
+  CircleArrowDown,
   ListRestart,
   ArrowUp,
   ArrowDown,
@@ -66,13 +68,18 @@ import {
   type Mode,
   type DNS,
   type DNSProvider,
+  type ReleaseInfo,
   type Rules,
   type Rule,
   type Action,
   type State,
   type Entry,
   type ConnectionGroup,
+  type ConnectionFields,
+  type Endpoint,
 } from './api'
+import SecretInput from './SecretInput.vue'
+import ConnectionEditor from './ConnectionEditor.vue'
 import SubscriptionUsage from './SubscriptionUsage.vue'
 import Choice from './Choice.vue'
 import { labelCountry, leadingFlag, exitCountry, connectionName } from './countries'
@@ -120,19 +127,81 @@ const page = ref(0),
 const prefs = ref<Preferences>()
 const service = ref<ServiceState>('')
 const edition = ref('')
+const version = ref('')
+const release = ref<ReleaseInfo>()
+const availableVersion = computed(() => {
+  const info = release.value
+  if (edition.value !== 'Portable' || !info) return ''
+  return info.Status === 'available' || info.Status === 'failed' ? info.Version : ''
+})
+const updateLabel = computed(() => t.value.updateInstall + ' zakopW · v' + availableVersion.value)
+const checkingRelease = ref(false)
+const upgradePending = ref(false)
+const updateHint = computed(() => {
+  if (checkingRelease.value) return t.value.updateChecking
+  switch (release.value?.Status) {
+    case 'available':
+      return t.value.updateAvailable + ' v' + release.value.Version
+    case 'current':
+      return t.value.updateCurrent
+    case 'empty':
+      return t.value.updateEmpty
+    case 'invalid':
+      return t.value.updateInvalid
+    case 'failed':
+      return t.value.updateFailed
+    default:
+      return t.value.updateSource
+  }
+})
+async function checkRelease(force: boolean) {
+  if (!api || checkingRelease.value || edition.value !== 'Portable') return
+  checkingRelease.value = true
+  try {
+    release.value = await api.CheckUpdate(force)
+  } catch {
+    release.value = { Status: 'failed', Version: availableVersion.value }
+  } finally {
+    checkingRelease.value = false
+  }
+}
+async function installRelease(confirmedVersion: string) {
+  if (!api || busy.value || !confirmedVersion) return
+  busy.value = true
+  problem.value = ''
+  try {
+    const result = await api.InstallUpdate(confirmedVersion)
+    if (result === 'restarting') return
+    if (['changed', 'current', 'empty'].includes(result)) void checkRelease(true)
+    problem.value =
+      result === 'replace'
+        ? t.value.updateReplace
+        : result === 'invalid'
+          ? t.value.updateInvalid
+          : result === 'changed' || result === 'current'
+            ? t.value.updateChanged
+            : t.value.updateFailed
+  } catch {
+    problem.value = t.value.updateFailed
+  }
+  busy.value = false
+}
 const serviceRow = ref<HTMLElement>()
-const setupLabel = computed(() => service.value === 'upgrade' ? t.value.serviceUpgrade : t.value.serviceInstall)
+const setupLabel = computed(() =>
+  service.value === 'upgrade' ? t.value.serviceUpgrade : t.value.serviceInstall,
+)
 const serviceText = computed(() =>
-  service.value === 'upgrade' ? t.value.serviceUpgradeNeeded :
-  service.value === 'missing'
-    ? t.value.serviceMissing
-    : service.value === 'conflict'
-      ? t.value.serviceConflict
-      : connected.value || waiting.value
-        ? t.value.serviceBusy
-        : state.value === 'offline'
-          ? t.value.serviceStopped
-          : t.value.serviceInstalled,
+  service.value === 'upgrade'
+    ? t.value.serviceUpgradeNeeded
+    : service.value === 'missing'
+      ? t.value.serviceMissing
+      : service.value === 'conflict'
+        ? t.value.serviceConflict
+        : connected.value || waiting.value
+          ? t.value.serviceBusy
+          : state.value === 'offline'
+            ? t.value.serviceStopped
+            : t.value.serviceInstalled,
 )
 const preview = ref<SettingsFile>()
 const includeCustom = ref(false)
@@ -204,7 +273,12 @@ const catalogRows = ref<Entry[]>([]),
   entries = computed(() => catalogRows.value.filter((e) => !e.SourceOnly)),
   chosen = computed(() => entries.value.find((s) => s.Selected))
 const mode = ref<Mode>('selective')
-const dns = ref<DNS>({ protocol: '', provider: '', route: '', fallback: false })
+const dns = ref<DNS>({
+  protocol: '',
+  provider: '',
+  route: '',
+  fallback: false,
+})
 const nextDNS = ref<DNS>({ ...dns.value })
 const protocols = computed(() => ({
   '': t.value.dnsAuto,
@@ -214,7 +288,10 @@ const protocols = computed(() => ({
   udp: 'UDP',
   tcp: 'TCP',
 }))
-const paths = computed(() => ({ proxy: t.value.dnsProxy, direct: t.value.direct }))
+const paths = computed(() => ({
+  proxy: t.value.dnsProxy,
+  direct: t.value.direct,
+}))
 const selectedCustom = computed(() =>
   nextDNS.value.custom?.find(
     (p) => p.protocol === nextDNS.value.protocol && 'custom:' + p.name === nextDNS.value.provider,
@@ -274,13 +351,15 @@ const name = ref(''),
   input = ref(''),
   visible = ref(false),
   index = ref(-1)
-type Message = keyof typeof t.value | { error: string }
+type Message = keyof typeof t.value | { error: string } | { refreshed: number; total: number }
 function errorMessage(reason: unknown, fallback: Message = 'failed'): Message {
   const error = appError(reason)
   return error ? { error } : fallback
 }
 function messageText(msg: Message) {
-  return typeof msg === 'string' ? t.value[msg] : translateError(msg.error)
+  if (typeof msg === 'string') return t.value[msg]
+  if ('refreshed' in msg) return t.value.refreshSummary + ' ' + msg.refreshed + ' / ' + msg.total
+  return translateError(msg.error)
 }
 const logs = ref<{ time: Date; message: Message; bad: boolean }[]>([])
 const folders = ref<ConnectionGroup[]>([])
@@ -313,8 +392,21 @@ const testOptions = [
   { label: 'TCP', value: 'tcp' },
 ]
 const sorted = ref(false)
-const measurements = ref<Record<'https' | 'tcp', Record<string, number>>>({ https: {}, tcp: {} })
+const measurements = ref<Record<'https' | 'tcp', Record<string, CheckResult>>>({
+  https: {},
+  tcp: {},
+})
 const timings = computed(() => measurements.value[testMode.value])
+function latencyText(ms: number) {
+  return ms > 0 ? ms + ' ' + t.value.ms : ms < 0 ? t.value.latencyFail : t.value.uncheckedMember
+}
+function timingText(r: CheckResult) {
+  if (r.Partial && r.Millis < 0) return t.value.partialCheck
+  const members = r.Members
+  const summary =
+    members && !r.Partial ? ' · ' + members.filter((ms) => ms > 0).length + '/' + members.length : ''
+  return latencyText(r.Millis) + summary
+}
 const countryCache = 'exit-countries'
 function savedCountries(): Record<string, string> {
   try {
@@ -370,7 +462,7 @@ function country(entry: Entry) {
   return leadingFlag(entry.Label) ?? exitCountry(exits.value[entry.ID]) ?? declared.value.get(entry.ID)
 }
 const shownAddress = ref('')
-function address(entry: Entry) {
+function address(entry: Endpoint) {
   return (entry.Host.includes(':') ? '[' + entry.Host + ']' : entry.Host) + ':' + entry.Port
 }
 const labelsByID = computed(() => {
@@ -385,12 +477,18 @@ const labelsByID = computed(() => {
         label && label !== s.Host && label !== address(s) ? connectionName(label) || fallback : fallback
       return [
         s.ID,
-        (s.Host ? text.replaceAll(s.Host, '•••') : text).replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '•••'),
+        (s.Endpoints ?? [s])
+          .reduce((value, m) => (m.Host ? value.replaceAll(m.Host, '•••') : value), text)
+          .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '•••'),
       ] as const
     }),
   )
 })
-function protocol(entry: Entry) {
+function protocol(entry: Endpoint & { Endpoints?: Endpoint[]; FinalMask?: boolean }) {
+  if (entry.Scheme === 'balancer')
+    return [t.value.balancer, entry.Endpoints && 'leastLoad × ' + entry.Endpoints.length]
+      .filter(Boolean)
+      .join(' · ')
   const transport = entry.Transport === 'grpc' ? 'gRPC' : entry.Transport?.toUpperCase()
   return [entry.Scheme.toUpperCase(), transport, entry.FinalMask && 'FinalMask'].filter(Boolean).join(' · ')
 }
@@ -408,11 +506,19 @@ const removalHint = computed(() => {
   if (!next) return live ? t.value.removeStop : ''
   return (live ? t.value.removeReconnect : t.value.removeSwitch).replace('{name}', () => title(next))
 })
-function issue(s: Entry) {
+function issue(s: { Issue?: string }) {
   const reasons: Record<string, string> = {
+    insecure: t.value.insecureTLS,
     host: t.value.badEndpoint,
-    grpc: t.value.grpcUnavailable,
-    xhttp: t.value.xhttpUnavailable,
+    placeholder: t.value.missingAddress,
+    balance: t.value.invalidPool,
+    extra: t.value.invalidExtra,
+    sni: t.value.badSNI,
+    uuid: t.value.badUUID,
+    path: t.value.badPath,
+    port: t.value.badPort,
+    grpc: t.value.refreshTransport,
+    xhttp: t.value.refreshTransport,
     mask: t.value.maskUnavailable,
     noFragment: t.value.noFragment,
     protocol: t.value.protocolUnavailable,
@@ -424,12 +530,18 @@ function canMeasure(s: Entry) {
 }
 const job = ref<{ done: number; total: number; stop: boolean } | null>(null)
 const pending = ref<string[]>([])
+const staleChecks = new Set<string>()
+function invalidateMeasurements(id: string) {
+  if (pending.value.includes(id)) staleChecks.add(id)
+  delete measurements.value.https[id]
+  delete measurements.value.tcp[id]
+}
 function stopChecks() {
   if (!job.value) return
   job.value.stop = true
   void api?.CancelChecks().catch(() => {})
 }
-async function measure(rows: Entry[]) {
+async function measure(rows: Entry[], full = false) {
   if (job.value || !api) return
   const mode = testMode.value
   if (mode === 'https' && service.value && service.value !== 'installed') return open('serviceNeed')
@@ -439,10 +551,16 @@ async function measure(rows: Entry[]) {
   try {
     for (let i = 0; i < queue.length && !job.value.stop; i += 3) {
       pending.value = queue.slice(i, i + 3)
-      const results = await api.CheckConnections(pending.value, mode)
+      staleChecks.clear()
+      const results =
+        full && rows[0].Endpoints?.length
+          ? await api.CheckConnection(rows[0].ID, mode)
+          : await api.CheckConnections(pending.value, mode)
       if (job.value.stop) break
       for (const r of results) {
-        measurements.value[mode][r.ID] = r.Millis
+        // A refresh can replace or reorder members while a full test is running.
+        if (staleChecks.has(r.ID)) continue
+        measurements.value[mode][r.ID] = r
         if (mode === 'https' && r.Millis > 0) cacheCountry(r.ID, r.Country)
       }
       job.value.done += pending.value.length
@@ -462,6 +580,21 @@ function selectConnection(s: Entry) {
   )
 }
 function updateCatalog(data: { Entries: Entry[]; Groups: ConnectionGroup[]; Revision: number }) {
+  for (const source of refreshErrors.value.keys()) {
+    const row = data.Entries.find((e) => e.Subscription && e.Source === source)
+    if (!row || row.Schedule.Updated !== schedule(source)?.Updated) refreshErrors.value.delete(source)
+  }
+  const before = new Map(catalogRows.value.map((s) => [s.ID, s]))
+  for (const s of data.Entries) {
+    const prev = before.get(s.ID)
+    if (!prev || (!prev.Endpoints && !s.Endpoints)) continue
+    if (
+      prev.Schedule?.Updated !== s.Schedule?.Updated ||
+      JSON.stringify(prev.Endpoints) !== JSON.stringify(s.Endpoints)
+    ) {
+      invalidateMeasurements(s.ID)
+    }
+  }
   catalogRows.value = data.Entries
   const allowed = new Set(data.Entries.filter((s) => !leadingFlag(s.Label)).map((s) => s.ID))
   for (const id of Object.keys(exits.value)) if (!allowed.has(id)) delete exits.value[id]
@@ -475,6 +608,7 @@ const visibleRows = computed(() =>
       (filter.value === 'all' || (s.Group || '') === filter.value) &&
       [
         s.Host,
+        s.Endpoints?.map((m) => m.Host + ' ' + protocol(m)).join(' '),
         s.Label,
         title(s),
         country(s)?.code,
@@ -489,8 +623,9 @@ const visibleRows = computed(() =>
   ),
 )
 function order(id: string) {
-  const ms = timings.value[id]
-  return ms > 0 ? ms : ms === -1 ? Number.MAX_SAFE_INTEGER : Number.MAX_SAFE_INTEGER - 1
+  const result = timings.value[id]
+  if (!result || (result.Partial && result.Millis < 0)) return Number.MAX_SAFE_INTEGER - 1
+  return result.Millis > 0 ? result.Millis : Number.MAX_SAFE_INTEGER
 }
 const list = computed(() =>
   sorted.value ? [...visibleRows.value].sort((a, b) => order(a.ID) - order(b.ID)) : visibleRows.value,
@@ -533,13 +668,35 @@ const sources = computed(() =>
 const follow = ref(false)
 const originalSource = ref('')
 const refreshing = ref('')
-async function refreshSource(source: string) {
-  if (busy.value) return
-  refreshing.value = source
+const refreshProgress = ref('')
+const refreshErrors = ref(new Map<string, Message>())
+async function refreshSource(source?: string) {
+  if (busy.value || !api) return
+  const queue = source ? [source] : [...sources.value]
+  busy.value = true
+  let done = 0
   try {
-    await perform(() => api!.Catalog('refresh', source, ''), 'subscriptionUpdated')
+    for (const [i, name] of queue.entries()) {
+      refreshing.value = name
+      if (!source) refreshProgress.value = i + 1 + ' / ' + queue.length
+      refreshErrors.value.delete(name)
+      try {
+        await api.Catalog('refresh', name, '')
+        done++
+      } catch (e) {
+        refreshErrors.value.set(name, errorMessage(e))
+      }
+    }
+    await load()
+    const result = source
+      ? (refreshErrors.value.get(source) ?? 'subscriptionUpdated')
+      : { refreshed: done, total: queue.length }
+    notify(result, done !== queue.length)
+  } catch (e) {
+    notify(errorMessage(e), true)
   } finally {
-    refreshing.value = ''
+    refreshProgress.value = refreshing.value = ''
+    busy.value = false
   }
 }
 const hours = ref<number | ''>('')
@@ -626,15 +783,77 @@ function shortcut(e: KeyboardEvent) {
 }
 const editing = ref<Entry>()
 const replaceLink = ref(false)
-function editConnection(item: Entry) {
-  editing.value = { ...item }
-  replaceLink.value = false
-  open('edit')
+const connectionFields = ref<ConnectionFields>()
+const member = ref(0)
+const initialMember = ref('')
+const memberChanged = computed(
+  () => !!editing.value?.Endpoints && JSON.stringify(editPayload.value) !== initialMember.value,
+)
+const editIssue = ref('')
+const editPayload = computed(() => {
+  const item = editing.value
+  if (!item || dialog.value !== 'edit') return
+  const port = Number(item.Port)
+  return {
+    ID: item.ID,
+    Member: member.value,
+    Label: item.Label,
+    Host: item.Host,
+    Port: replaceLink.value || !Number.isInteger(port) || port < 1 || port > 65535 ? 0 : port,
+    Fields: replaceLink.value ? undefined : connectionFields.value,
+    Replacement: replaceLink.value ? input.value.trim() : '',
+  }
+})
+watch(
+  editPayload,
+  (payload, _, cleanup) => {
+    editIssue.value = ''
+    if (!payload || !api || (!payload.Replacement && !payload.Fields)) return
+    let active = true
+    const timer = setTimeout(async () => {
+      try {
+        const code = await api!.ConnectionIssue(payload)
+        if (active) editIssue.value = code
+      } catch {
+        /* Saving runs the native validator again. */
+      }
+    }, 140)
+    cleanup(() => {
+      active = false
+      clearTimeout(timer)
+    })
+  },
+  { deep: true },
+)
+async function editConnection(item: Entry, index = 0) {
+  if (busy.value || !api) return
+  busy.value = true
+  try {
+    const fields = await api.ConnectionFields(item.ID, index)
+    member.value = index
+    connectionFields.value = fields
+    editing.value = {
+      ...item,
+      Host: fields.Host ?? item.Host,
+      Port: fields.Port ?? item.Port,
+    }
+    replaceLink.value = !!fields.RawOnly
+    input.value = ''
+    problem.value = ''
+    if (dialog.value !== 'edit') await open('edit')
+    initialMember.value = item.Endpoints ? JSON.stringify(editPayload.value) : ''
+  } catch (e) {
+    notify(errorMessage(e), true)
+  } finally {
+    busy.value = false
+  }
 }
 function close() {
   if (dialog.value === 'provider') return backToDNS()
   box.value?.close()
+  initialMember.value = ''
   editing.value = undefined
+  connectionFields.value = undefined
   preview.value = undefined
   includeCustom.value = false
   dialog.value = ''
@@ -683,6 +902,8 @@ async function load() {
   if (!api) throw t.value.openApp
   const data = await api.Load()
   edition.value = data.Edition
+  version.value = data.Version
+  upgradePending.value = data.UpgradePending
   service.value = (await api.NetworkService?.()) ?? ''
   updateCatalog(data)
   if (data.DNS) dns.value = data.DNS
@@ -841,6 +1062,8 @@ function submit() {
   const v = input.value.trim(),
     n = name.value.trim()
   switch (dialog.value) {
+    case 'installRelease':
+      return installRelease(n)
     case 'serviceNeed':
       close()
       go(6)
@@ -879,16 +1102,14 @@ function submit() {
       return perform(() => api!.Control('reload'), 'restarted')
     case 'edit': {
       const item = editing.value!
+
+      if (replaceLink.value && !v) {
+        problem.value = t.value.pasteError
+        return
+      }
       return perform(async () => {
-        await api!.EditConnection({
-          ID: item.ID,
-          Label: item.Label,
-          Host: item.Host,
-          Port: Number(item.Port),
-          Replacement: replaceLink.value ? v : '',
-        })
-        delete measurements.value.https[item.ID]
-        delete measurements.value.tcp[item.ID]
+        await api!.EditConnection(editPayload.value!)
+        invalidateMeasurements(item.ID)
         delete exits.value[item.ID]
       }, 'updated')
     }
@@ -933,6 +1154,7 @@ async function browse() {
 const titles = computed<Record<string, string>>(() => ({
   provider: editingDNS.value ? t.value.dnsEdit : t.value.dnsNew,
   dns: t.value.dnsTitle,
+  installRelease: t.value.updateInstall + ' v' + name.value,
   serviceNeed: t.value.serviceName,
   serviceSetup: t.value.serviceName,
   serviceDelete: t.value.serviceName,
@@ -964,6 +1186,7 @@ const labels = computed<Record<string, string>>(() => ({
   removeRule: t.value.remove,
   provider: t.value.done,
   dns: t.value.apply,
+  installRelease: t.value.updateRestart,
   serviceNeed: t.value.serviceGo,
   serviceSetup: setupLabel.value,
   serviceDelete: t.value.serviceRemove,
@@ -975,7 +1198,11 @@ const labels = computed<Record<string, string>>(() => ({
 }))
 let checking = false
 let stopTray: (() => void) | undefined
+let stopReleases: (() => void) | undefined
 onMounted(async () => {
+  stopReleases = frame?.EventsOn?.('release-checked', (info) => {
+    if (!checkingRelease.value) release.value = info
+  })
   stopTray = frame?.EventsOn?.('tray-change', (error) => {
     if (error) notify({ error }, true)
     void refreshStatus()
@@ -986,6 +1213,11 @@ onMounted(async () => {
     prefs.value = await api?.Preferences()
     await load()
     log('started')
+    if (upgradePending.value && service.value === 'upgrade') {
+      go(6)
+      notify('updateServicePending', true)
+    }
+    if (edition.value === 'Portable') void checkRelease(false)
   } catch (e) {
     notify(errorMessage(e), true)
   }
@@ -1036,6 +1268,7 @@ async function refreshStatus() {
 }
 onUnmounted(() => {
   stopTray?.()
+  stopReleases?.()
   window.removeEventListener('keydown', shortcut)
   stopChecks()
   clearInterval(tick)
@@ -1072,7 +1305,7 @@ onUnmounted(() => {
         </div>
         <small class="edition"
           ><span>{{ edition }}</span
-          >v0.18.0</small
+          >v{{ version }}</small
         >
       </div>
     </aside>
@@ -1080,7 +1313,18 @@ onUnmounted(() => {
       <header class="drag" @dblclick.self="frame?.WindowToggleMaximise()">
         <h1>{{ nav[page].name }}</h1>
         <button
-          class="icon push"
+          v-if="availableVersion"
+          class="icon update-ready"
+          data-header-update
+          :data-tip="updateLabel"
+          :aria-label="updateLabel"
+          :disabled="busy || checkingRelease || !!job || powering"
+          @click="open('installRelease', availableVersion)"
+        >
+          <CircleArrowDown :size="21" />
+        </button>
+        <button
+          class="icon"
           :data-tip="connected ? t.reloadActive : t.reloadIdle"
           aria-label="Reload"
           @click="reload"
@@ -1102,7 +1346,11 @@ onUnmounted(() => {
       <section class="overview" v-show="page === 0">
         <div
           class="hero"
-          :class="{ active: connected, global: connected && globalMode, pending: powering || waiting }"
+          :class="{
+            active: connected,
+            global: connected && globalMode,
+            pending: powering || waiting,
+          }"
         >
           <svg class="waves" viewBox="0 0 1000 240" preserveAspectRatio="none" aria-hidden="true">
             <g v-for="side in [0, 1]" :key="side" :transform="side ? 'translate(1000 0) scale(-1 1)' : ''">
@@ -1252,7 +1500,19 @@ onUnmounted(() => {
             </div>
           </template>
           <button
-            class="icon push"
+            v-else
+            class="secondary push"
+            data-refresh-all
+            :disabled="!ready || busy || !sources.length"
+            :aria-busy="!!refreshProgress"
+            @click="refreshSource()"
+          >
+            <RefreshCw :class="{ spin: !!refreshProgress }" :size="16" />
+            {{ refreshProgress || t.refreshAll }}
+          </button>
+          <button
+            class="icon"
+            :class="{ push: page === 1 }"
             data-paste
             :aria-label="t.paste"
             :data-tip="t.paste"
@@ -1326,7 +1586,10 @@ onUnmounted(() => {
             <div
               v-for="section in sections"
               :key="section.ID"
-              :class="{ 'connection-group': folders.length, 'group-expanded': section.expanded }"
+              :class="{
+                'connection-group': folders.length,
+                'group-expanded': section.expanded,
+              }"
             >
               <div class="row group-heading" v-if="folders.length">
                 <button
@@ -1394,7 +1657,15 @@ onUnmounted(() => {
                         <Transition name="expand"
                           ><div v-if="shownAddress === s.ID" class="expand-grid">
                             <div class="expand-content">
-                              <small class="endpoint">{{ address(s) }}</small>
+                              <template v-if="s.Endpoints?.length">
+                                <small class="endpoint" v-for="(node, i) in s.Endpoints" :key="i"
+                                  >{{ i + 1 }} · {{ protocol(node) }} · {{ address(node)
+                                  }}<span v-if="timings[s.ID]?.Members?.[i] != null" class="member-ms">
+                                    · {{ latencyText(timings[s.ID].Members?.[i] ?? 0) }}</span
+                                  ></small
+                                >
+                              </template>
+                              <small v-else class="endpoint">{{ address(s) }}</small>
                             </div>
                           </div></Transition
                         >
@@ -1412,31 +1683,38 @@ onUnmounted(() => {
                         </button>
                         <button
                           class="timing"
-                          :data-tip="testMode === 'https' ? t.proxyCheck : t.latency"
+                          :data-tip="
+                            s.Endpoints
+                              ? timings[s.ID]?.Partial
+                                ? t.poolQuick
+                                : t.poolCheck
+                              : testMode === 'https'
+                                ? t.proxyCheck
+                                : t.latency
+                          "
                           :aria-label="
                             testMode === 'https' ? t.proxyCheck : canMeasure(s) ? t.latency : t.noTCP
                           "
                           :disabled="busy || !!job || !canMeasure(s)"
-                          @click="measure([s])"
+                          @click="measure([s], true)"
                         >
                           <LoaderCircle v-if="pending.includes(s.ID)" class="spin" :size="16" />
                           <span v-else-if="!canMeasure(s)">—</span
-                          ><template v-else-if="timings[s.ID]">{{
-                            timings[s.ID] < 0 ? t.latencyFail : timings[s.ID] + ' ' + t.ms
-                          }}</template>
+                          ><template v-else-if="timings[s.ID]">{{ timingText(timings[s.ID]) }}</template>
                           <Timer v-else :size="17" />
                         </button>
-                        <button
-                          class="icon"
-                          data-edit
-                          :aria-label="t.editConnection"
-                          :data-tip="t.editConnection"
-                          :disabled="busy || !!job || (waiting && s.Selected)"
-                          @click="editConnection(s)"
-                        >
-                          <Pencil :size="17" />
-                        </button> </template
-                      ><button
+                      </template>
+                      <button
+                        class="icon"
+                        data-edit
+                        :aria-label="t.editConnection"
+                        :data-tip="t.editConnection"
+                        :disabled="busy || !!job || (waiting && s.Selected)"
+                        @click="editConnection(s)"
+                      >
+                        <Pencil :size="17" />
+                      </button>
+                      <button
                         v-if="folders.length || s.Moved"
                         class="icon"
                         data-move
@@ -1489,7 +1767,10 @@ onUnmounted(() => {
                   }}</small
                 >
                 <SubscriptionUsage v-if="schedule(s)" :plan="schedule(s)!" />
-                <small v-if="schedule(s)?.RetryAfter && (schedule(s)?.Follow || schedule(s)?.Hours)">{{
+                <small class="bad" v-if="refreshErrors.has(s)">{{
+                  messageText(refreshErrors.get(s)!)
+                }}</small>
+                <small v-else-if="schedule(s)?.RetryAfter && (schedule(s)?.Follow || schedule(s)?.Hours)">{{
                   scheduleError(s)
                 }}</small>
               </div>
@@ -1737,6 +2018,33 @@ onUnmounted(() => {
               waiting ? t.waiting : state === 'offline' ? t.notAvailable : connected ? t.online : t.ready
             }}</b>
           </div>
+          <div class="item" v-if="edition === 'Portable'" data-app-update>
+            <RefreshCw :class="{ spin: checkingRelease }" />
+            <div>
+              <b>{{ t.updateTitle }} · v{{ version }}</b
+              ><small aria-live="polite">{{ updateHint }}</small>
+            </div>
+            <div class="row push">
+              <button
+                type="button"
+                class="secondary"
+                data-check-update
+                :disabled="busy || checkingRelease"
+                @click="checkRelease(true)"
+              >
+                {{ t.updateCheck }}
+              </button>
+              <button
+                v-if="availableVersion"
+                class="primary"
+                data-install-update
+                :disabled="busy || checkingRelease || !!job || powering"
+                @click="open('installRelease', availableVersion)"
+              >
+                <FileDown :size="16" />{{ t.updateInstall }}
+              </button>
+            </div>
+          </div>
           <div class="item">
             <ShieldCheck />
             <div>
@@ -1750,7 +2058,11 @@ onUnmounted(() => {
         </button>
       </section>
     </main>
-    <dialog :class="{ editor: dialog === 'rule' }" ref="box" @cancel.prevent="!busy && close()">
+    <dialog
+      :class="{ editor: dialog === 'rule' || dialog === 'edit' }"
+      ref="box"
+      @cancel.prevent="!busy && close()"
+    >
       <form v-smooth-dialog @submit.prevent="submit">
         <div class="row">
           <h3>
@@ -1804,7 +2116,12 @@ onUnmounted(() => {
               dialog === 'move'
                 ? moveOptions
                 : dialog === 'subscribe' && createSourceGroup
-                  ? [{ value: '@subscription', label: name.trim() || t.subscriptionName }]
+                  ? [
+                      {
+                        value: '@subscription',
+                        label: name.trim() || t.subscriptionName,
+                      },
+                    ]
                   : groupOptions
             "
             :model-value="dialog === 'subscribe' && createSourceGroup ? '@subscription' : destination"
@@ -1818,43 +2135,62 @@ onUnmounted(() => {
             >{{ t.groupHint }}</small
           >
         </div>
-        <template v-if="dialog === 'edit' && editing">
+        <template v-if="dialog === 'edit' && editing && connectionFields">
           <small v-if="editing.Subscription" data-overwrite>{{ t.editOverwrite }}</small>
-          <label class="row follow"><input type="checkbox" v-model="replaceLink" />{{ t.replaceLink }}</label>
+          <Choice
+            v-if="editing.Endpoints"
+            :label="t.member"
+            :options="
+              editing.Endpoints.map((node, i) => ({
+                value: String(i),
+                label: i + 1 + ' · ' + protocol(node) + ' · ' + address(node),
+              }))
+            "
+            :model-value="String(member)"
+            :disabled="busy || memberChanged"
+            @update:model-value="editConnection(editing!, Number($event))"
+          />
+          <small v-if="memberChanged">{{ t.memberHint }}</small>
+          <small
+            v-if="
+              editing.Unsupported &&
+              (replaceLink ? !input : editing.Host === connectionFields.Host) &&
+              !editIssue
+            "
+            class="bad"
+            >{{ issue(editing) }}</small
+          >
+          <small v-if="connectionFields.RawOnly && !connectionFields.HasDraft">{{ t.repairHint }}</small>
+          <label v-if="!connectionFields.RawOnly" class="row follow"
+            ><input type="checkbox" v-model="replaceLink" />{{ t.replaceLink }}</label
+          >
           <label v-if="replaceLink"
-            >{{ t.replacement
-            }}<textarea
+            >{{ t.replacement }}
+            <SecretInput
+              :key="member"
+              :id="editing.ID"
+              :member="member"
+              field="Draft"
+              :saved="connectionFields.HasDraft"
               v-model="input"
-              class="secret"
-              rows="3"
-              maxlength="8192"
+              maxlength="65536"
               required
-              autocomplete="off"
-              spellcheck="false"
-            ></textarea>
+              data-replacement
+            />
           </label>
-          <template v-else>
-            <label
-              >{{ t.editName }}<input v-model="editing.Label" required maxlength="512" autocomplete="off"
-            /></label>
-            <div class="edit-endpoint">
-              <label
-                >{{ t.editHost
-                }}<input
-                  data-host
-                  v-model.trim="editing.Host"
-                  required
-                  maxlength="253"
-                  spellcheck="false"
-                  autocomplete="off"
-              /></label>
-              <label
-                >{{ t.editPort
-                }}<input data-port type="number" v-model="editing.Port" min="1" max="65535" required
-              /></label>
-            </div>
-            <small>{{ t.editKeep }}</small>
-          </template>
+          <ConnectionEditor
+            v-if="!connectionFields.RawOnly"
+            :key="member"
+            :member="member"
+            :issue="editIssue"
+            v-show="!replaceLink"
+            :disabled="replaceLink"
+            :entry="editing"
+            :fields="connectionFields"
+          />
+          <small v-if="editIssue" class="bad" role="alert" data-edit-issue>{{
+            issue({ Issue: editIssue })
+          }}</small>
           <small v-if="editing.Selected && connected">{{ t.editActive }}</small>
         </template>
         <template v-else-if="dialog === 'group'"
@@ -2170,8 +2506,17 @@ onUnmounted(() => {
           </button>
           <p v-if="connected && mode !== nextMode">{{ t.reloadHint }}</p>
         </template>
-        <p v-else-if="dialog === 'serviceNeed'">{{ service === 'missing' ? t.serviceNeed : serviceText }}</p>
-        <p v-else-if="dialog === 'serviceSetup'">{{ service === 'upgrade' ? t.serviceUpgradeInfo : t.serviceSetup }}</p>
+        <template v-else-if="dialog === 'installRelease'">
+          <p>{{ busy ? t.updateProgress : t.updateConfirm }}</p>
+          <small v-if="service === 'installed' || service === 'upgrade'">{{ t.updateNetwork }}</small>
+          <small v-if="connected || waiting" class="bad">{{ t.interrupt }}</small>
+        </template>
+        <p v-else-if="dialog === 'serviceNeed'">
+          {{ service === 'missing' ? t.serviceNeed : serviceText }}
+        </p>
+        <p v-else-if="dialog === 'serviceSetup'">
+          {{ service === 'upgrade' ? t.serviceUpgradeInfo : t.serviceSetup }}
+        </p>
         <p v-else-if="dialog === 'serviceDelete'">{{ t.serviceDelete }}</p>
         <p v-else-if="dialog === 'offline'">
           {{ t.offlineHint }}
@@ -2180,7 +2525,9 @@ onUnmounted(() => {
           {{ t.removeHint.replace('{name}', name).replace('{count}', String(count(name))) }}
           <span v-if="removalHint" class="remove-effect">{{ removalHint }}</span>
         </p>
-        <p v-else-if="dialog === 'removeRule'">{{ t.removeRuleHint.replace('{name}', () => name) }}</p>
+        <p v-else-if="dialog === 'removeRule'">
+          {{ t.removeRuleHint.replace('{name}', () => name) }}
+        </p>
         <p v-else-if="dialog !== 'import' && dialog !== 'move'">
           {{ t.reloadHint }}
         </p>
@@ -2192,7 +2539,7 @@ onUnmounted(() => {
           <button v-if="dialog !== 'offline'" class="secondary" type="button" :disabled="busy" @click="close">
             {{ t.cancel }}
           </button>
-          <button class="primary" :disabled="busy">
+          <button class="primary" :disabled="busy || (dialog === 'edit' && !!editIssue)">
             <LoaderCircle v-if="busy" class="spin" :size="17" />{{
               dialog === 'rule' ? t.done : labels[dialog] || t.ok
             }}

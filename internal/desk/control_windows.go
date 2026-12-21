@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Microsoft/go-winio"
@@ -97,7 +98,22 @@ func Guest() bool {
 	host, err := os.Hostname()
 	return err == nil && strings.EqualFold(host, "ZAKOPW-LAB")
 }
+
+// A temporary catalog alone does not isolate a portable client from the
+// machine-wide service. Disable all dispatches for the life of this process.
+var controlDisabled atomic.Bool
+
+func DisableControl() { controlDisabled.Store(true) }
+
+// ControlDisabled also guards operations outside the command pipe, including
+// MSI setup. A regular Portable process must still be able to install a
+// missing service, so this is deliberately separate from CanControl.
+func ControlDisabled() bool { return controlDisabled.Load() }
+
 func CanControl() bool {
+	if ControlDisabled() {
+		return false
+	}
 	if layout.Pilot {
 		return layout.PilotDesktop()
 	}

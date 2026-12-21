@@ -4,10 +4,53 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"net/url"
 	"testing"
+
 	"zakopw/internal/policy"
 	"zakopw/internal/profiles"
 )
+
+// Exercise the real frame codecs in memory, without a pipe or a service.
+func TestLargeBalancerFrame(t *testing.T) {
+	const extra = `{"downloadSettings":{"address":"203.0.113.99","port":8443,"network":"xhttp","security":"tls","tlsSettings":{"serverName":"down.example","alpn":["h2"]},"xhttpSettings":{"path":"/download"}}}`
+	nodes, err := profiles.Parse([]byte("vless://384e2db8-42b6-49ad-9a7c-542ef2d03152@203.0.113.8:443?security=tls&type=xhttp&extra=" + url.QueryEscape(extra)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &profiles.Pool{Expected: 1, Ping: profiles.PingConfig{
+		Destination: "http://www.gstatic.com/generate_204", Connectivity: "https://www.google.com/generate_204",
+		HTTPMethod: "GET", Sampling: 3, Interval: "10m", Timeout: "10s",
+	}}
+	for i := range profiles.MaxMembers {
+		member := nodes[0]
+		member.Label, member.ID, member.Port = "", "", uint16(10000+i)
+		p.Members = append(p.Members, member)
+	}
+	a := &Activation{Server: profiles.Server{Scheme: "balancer", Pool: p}, Rules: []policy.Rule{}, Mode: "global"}
+	data, err := encodeActivation(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := binary.Write(&buf, binary.LittleEndian, uint32(len(data))); err != nil {
+		t.Fatal(err)
+	}
+	buf.Write(data)
+	got, err := receiveActivation(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := got.Server.Pool
+	if pool == nil || pool.Ping != p.Ping || len(pool.Members) != profiles.MaxMembers {
+		t.Fatal("incomplete group or probe settings")
+	}
+	for i, m := range pool.Members {
+		if m != p.Members[i] {
+			t.Fatal("changed member", i)
+		}
+	}
+}
 
 func TestServiceFrame(t *testing.T) {
 	a := &Activation{Server: profiles.Server{Scheme: "socks5", Host: "203.0.113.8", Port: 1080}, Rules: []policy.Rule{}}

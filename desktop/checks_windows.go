@@ -23,12 +23,20 @@ import (
 type CheckResult struct {
 	ID, Country string
 	Millis      int64
+	Members     []int64 // in catalog order: 0 untested, -1 failed, positive milliseconds
+	Partial     bool
 }
 type probeState struct {
 	mu   sync.Mutex
 	stop context.CancelFunc
 	core string
 }
+
+const (
+	quickWorkers = 3
+	fullWorkers  = 6
+	probeTimeout = 10 * time.Second
+)
 
 func (a *App) CancelChecks() {
 	p := &a.probes
@@ -41,11 +49,23 @@ func (a *App) CancelChecks() {
 
 // Each call is a bounded batch. Do not hold the session lock while probing.
 func (a *App) CheckConnections(ids []string, mode string) ([]CheckResult, error) {
+	return a.checkBatch(ids, mode, false)
+}
+
+// The single-row button requests the full breakdown even for a big group.
+func (a *App) CheckConnection(id, mode string) ([]CheckResult, error) {
+	return a.checkBatch([]string{id}, mode, true)
+}
+
+func (a *App) checkBatch(ids []string, mode string, full bool) ([]CheckResult, error) {
 	p := &a.probes
 	if len(ids) < 1 || len(ids) > 3 || (mode != "tcp" && mode != "https") {
 		return nil, errors.New("invalid check")
 	}
 	core := p.core
+	if mode == "https" && desk.ControlDisabled() {
+		return nil, errors.New("proxy probes disabled")
+	}
 	if mode == "https" && core == "" {
 		core = layout.DesktopCore()
 		if core == "" {
@@ -57,7 +77,11 @@ func (a *App) CheckConnections(ids []string, mode string) ([]CheckResult, error)
 		p.mu.Unlock()
 		return nil, errors.New("check unavailable")
 	}
-	ctx, cancel := context.WithTimeout(a.ctx, 10*time.Second)
+	limit := probeTimeout
+	if full {
+		limit = (1 + (profiles.MaxMembers+fullWorkers-1)/fullWorkers) * probeTimeout
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, limit)
 	p.stop = cancel
 	p.mu.Unlock()
 	defer func() {
@@ -76,17 +100,86 @@ func (a *App) CheckConnections(ids []string, mode string) ([]CheckResult, error)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			r := CheckResult{ID: s.ID, Millis: -1}
-			if mode == "https" {
-				r.Millis, r.Country = probeProxy(ctx, core, s)
-			} else if s.Scheme != "hysteria2" {
-				r.Millis = measureTCP(ctx, net.JoinHostPort(s.Host, strconv.Itoa(int(s.Port))))
-			}
-			results[i] = r
+			results[i] = measureCandidates(ctx, s, full, func(ctx context.Context, node profiles.Server) (int64, string) {
+				if mode == "https" {
+					return probeProxy(ctx, core, node)
+				}
+				if node.Scheme == "hysteria2" {
+					return -1, ""
+				}
+				return measureTCP(ctx, net.JoinHostPort(node.Host, strconv.Itoa(int(node.Port)))), ""
+			})
 		}()
 	}
 	wg.Wait()
 	return results, nil
+}
+
+// Quick tests stop at the first response. Individual checks run at most
+// six probes concurrently and keep the original member order.
+func measureCandidates(parent context.Context, s profiles.Server, full bool, probe func(context.Context, profiles.Server) (int64, string)) CheckResult {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	nodes := s.Candidates()
+	r := CheckResult{ID: s.ID, Millis: -1}
+	if s.Pool != nil {
+		r.Members = make([]int64, len(nodes))
+	}
+	workers := quickWorkers
+	attemptLimit := probeTimeout
+	if full {
+		workers = fullWorkers
+	} else if deadline, ok := ctx.Deadline(); ok && len(nodes) > workers {
+		// Reserve time for later exits even if every initial HTTPS probe stalls.
+		// Limit the split so a large group still gets time for TLS handshakes.
+		waves := min(4, (len(nodes)+workers-1)/workers)
+		attemptLimit = min(attemptLimit, time.Until(deadline)/time.Duration(waves))
+	}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	next := 0
+	for range min(workers, len(nodes)) {
+		wg.Go(func() {
+			for {
+				mu.Lock()
+				if next >= len(nodes) || ctx.Err() != nil {
+					mu.Unlock()
+					return
+				}
+				i := next
+				next++
+				mu.Unlock()
+				attempt, stop := context.WithTimeout(ctx, attemptLimit)
+				ms, country := probe(attempt, nodes[i])
+				incomplete := ms <= 0 && attemptLimit < probeTimeout && attempt.Err() != nil
+				stop()
+				mu.Lock()
+				if ctx.Err() == nil && !incomplete {
+					if ms <= 0 {
+						ms = -1
+					}
+					if len(r.Members) > 0 {
+						r.Members[i] = ms
+					}
+					if ms > 0 && (r.Millis < 0 || ms < r.Millis) {
+						r.Millis, r.Country = ms, country
+						if !full {
+							cancel()
+						}
+					}
+				}
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	for _, ms := range r.Members {
+		if ms == 0 {
+			r.Partial = true
+			break
+		}
+	}
+	return r
 }
 
 type traceBuffer struct{ data bytes.Buffer }
@@ -126,8 +219,11 @@ func traceCountryFor(body []byte, host string) (string, bool) {
 // The one-shot command uses only the requested outbound. No listener,
 // fallback outbound, TUN, DNS rule or change to the active session.
 func probeProxy(ctx context.Context, core string, s profiles.Server) (int64, string) {
+	if desk.ControlDisabled() {
+		return -1, ""
+	}
 	start := time.Now()
-	ep, err := s.Endpoint(ctx)
+	s, ep, _, err := s.Pin(ctx)
 	if err != nil {
 		return -1, ""
 	}

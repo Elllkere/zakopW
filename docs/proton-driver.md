@@ -1,6 +1,6 @@
 # Можно ли поставлять ProtonVPN Callout с zakopW
 
-Проверен пакет Windows x64 в [ревизии 52b9967](https://github.com/ProtonVPN/win-app/tree/52b9967ae9b196117adce7a52774dc148672b72c/Setup/Native/x64). Эти три файла и текст GPLv3 входят во встроенный пакет службы Portable. Для испытаний Lab комплект предоставляется отдельно в гостевой Windows. Сборки предназначены для закрытой проверки.
+Проверен пакет Windows x64 в [ревизии 52b9967](https://github.com/ProtonVPN/win-app/tree/52b9967ae9b196117adce7a52774dc148672b72c/Setup/Native/x64). Эти три файла и текст GPLv3 входят во встроенный пакет службы Portable. Для испытаний Lab комплект предоставляется отдельно в гостевой Windows. Ссылки на исходники и сведения о соответствии версий приведены ниже.
 
 ## Условия распространения
 
@@ -15,7 +15,7 @@
 
 ## Что удалось сопоставить
 
-Хеши файлов из указанной ревизии совпали с [проверкой стенда](../lab/vm/check-driver.ps1). Встроенная подпись SYS принадлежит Proton AG, каталог подписан Microsoft Windows Hardware Compatibility Publisher. Проверка SYS по CAT через SignTool с политикой ядра прошла. В INF указаны 16.03.2026 и 9.16.38.67, версия в ресурсе SYS — 1.0.5.0.
+Хеши файлов из указанной ревизии совпали с [проверкой стенда](../installer/check-driver.ps1). Встроенная подпись SYS принадлежит Proton AG, каталог подписан Microsoft Windows Hardware Compatibility Publisher. Проверка SYS по CAT через SignTool с политикой ядра прошла. В INF указаны 16.03.2026 и 9.16.38.67, версия в ресурсе SYS — 1.0.5.0.
 
 | Файл ProtonVPN.CalloutDriver | SHA-256 |
 | --- | --- |

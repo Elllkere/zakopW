@@ -1,7 +1,0 @@
-{
-  "mode": "selective",
-  "server": "10.77.0.2:1080",
-  "resolver": "10.77.0.53",
-  "prefixes": ["10.77.0.20", "fd77::20"],
-  "domains": ["voice.example.test", "*.games.example.test", ".cdn.example.test"]
-}

@@ -1,6 +1,0 @@
-{
-  "log": {"loglevel":"info"},
-  "inbounds":[{"protocol":"socks","tag":"vm-only","listen":"10.0.2.15","port":1080,"settings":{"udp":true,"ip":"10.0.2.15"}}],
-  "outbounds":[{"protocol":"freedom","tag":"egress","settings":{"domainStrategy":"UseIPv4"},"streamSettings":{"sockopt":{"interface":"Ethernet"}}}],
-  "dns":{"servers":["10.0.2.3"],"queryStrategy":"UseIPv4"}
-}

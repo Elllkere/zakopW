@@ -1,5 +1,5 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="zakopW (Network)" Manufacturer="zakopW" Version="0.18.0" Language="1049" Codepage="1251"
+  <Package Name="zakopW (Network)" Manufacturer="zakopW" Version="$(var.AppVersion)" Language="1049" Codepage="1251"
            UpgradeCode="B54640D8-4D0B-49D8-967F-34435836B5D9" Scope="perMachine">
     <MajorUpgrade DowngradeErrorMessage="A newer version of zakopW is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="medium" />
@@ -64,7 +64,8 @@
           <ServiceControl Id="ControlService" Name="ZakopWNetwork" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
         </Component>
         <Component Id="Owner" Guid="*">
-          <RegistryValue Root="HKLM" Key="Software\zakopW\Network" Name="PipeVersion" Type="string" Value="v2" />
+          <RegistryValue Root="HKLM" Key="Software\zakopW\Network" Name="PackageVersion" Type="string" Value="[ProductVersion]" />
+          <RegistryValue Root="HKLM" Key="Software\zakopW\Network" Name="PipeVersion" Type="string" Value="v3" />
           <RegistryValue Root="HKLM" Key="Software\zakopW\Network" Name="Channel" Type="string" Value="portable" />
           <RegistryValue Root="HKLM" Key="Software\zakopW\Network" Name="OwnerSID" Type="string" Value="[ZAKOPW_OWNER]" KeyPath="yes" />
           <RegistryValue Root="HKLM" Key="Software\zakopW\Network" Name="ProductCode" Type="string" Value="[ProductCode]" />

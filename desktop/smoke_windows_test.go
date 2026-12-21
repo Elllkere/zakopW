@@ -230,6 +230,15 @@ func TestNativeWindow(t *testing.T) {
     await app.Validate(rules);
     await app.Save(rules);
     const snapshot=await app.Load();
+    const entry=snapshot.Entries[0], fields=await app.ConnectionFields(entry.ID,0);
+    if(fields.User || fields.Password || fields.Scheme!=='vless' || fields.Fragments.length) throw Error('unexpected edit fields');
+    if((await app.RevealConnection(entry.ID,0,'User')).length!==36)throw Error('reveal failed')
+    if((await app.ConnectionIssue({ID:entry.ID,Label:entry.Label,Host:'123',Port:443,Fields:fields}))!=='host')throw Error('validation failed')
+    fields.Transport='grpc';
+    fields.ServiceName='demo';
+    await app.EditConnection({ID:entry.ID,Label:entry.Label,Host:entry.Host,Port:entry.Port,Fields:fields});
+    const edited=await app.ConnectionFields(entry.ID,0);
+    if(edited.ServiceName!=='demo'||edited.Transport!=='grpc'||edited.User)throw Error('edit did not persist');
     const rate=await app.Traffic();
     if(snapshot.Entries[0].Label!=='Example'||snapshot.Rules[0].domains[0]!=='.example.org'||snapshot.Rules[1].action!=='block'||rate.Down<0)throw Error('bad snapshot');
     window.runtime.EventsEmit('test-result','ok')

@@ -13,7 +13,6 @@ import (
 const transportPeer = "vless://384e2db8-42b6-49ad-9a7c-542ef2d03152@203.0.113.8:443?security=tls&type="
 
 func TestDesktopProtocolRefresh(t *testing.T) {
-	f := Formats{}
 	path := filepath.Join(t.TempDir(), "mixed.db")
 	links := []string{
 		transportPeer + "grpc&serviceName=test",
@@ -24,7 +23,7 @@ func TestDesktopProtocolRefresh(t *testing.T) {
 		"hy2://demo@203.0.113.8:443?insecure=1",
 	}
 	refresh := func() {
-		if err := f.replace(path, "Trial", "https://example.test", []byte(strings.Join(links, "\n")), &subscriptionUpdate{}); err != nil {
+		if err := replace(path, "Trial", "https://example.test", []byte(strings.Join(links, "\n")), &subscriptionUpdate{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -41,11 +40,11 @@ func TestDesktopProtocolRefresh(t *testing.T) {
 		if err != nil || !identity(before).ValidForService() {
 			t.Fatal("invalid activation", i)
 		}
-		reload, _, err := f.EditConnection(path, Edit{ID: row.ID, Replacement: links[(i+1)%5] + "#edited"})
+		reload, _, err := EditConnection(path, Edit{ID: row.ID, Replacement: links[(i+1)%5] + "#edited"})
 		if err != ErrDuplicate || reload {
 			t.Fatal("duplicate replacement", i)
 		}
-		reload, _, err = f.EditConnection(path, Edit{ID: row.ID, Replacement: strings.Replace(links[(i+1)%5], "203.0.113.8", "203.0.113.9", 1)})
+		reload, _, err = EditConnection(path, Edit{ID: row.ID, Replacement: strings.Replace(links[(i+1)%5], "203.0.113.8", "203.0.113.9", 1)})
 		if err != nil || !reload {
 			t.Fatal("switch", i, err)
 		}
@@ -59,14 +58,13 @@ func TestDesktopProtocolRefresh(t *testing.T) {
 const fragmentFixture = `{"tcp":[{"type":"fragment","settings":{"packets":"tlshello","lengths":["10-20",16],"delays":["0-1"],"maxSplit":3}},{"type":"fragment","settings":{"packets":"2-3","length":24,"delay":0}}]}`
 
 func TestDesktopTransportCatalog(t *testing.T) {
-	f := Formats{}
 	ep := netip.MustParseAddrPort("203.0.113.8:443")
 	mask := "&fm=" + url.QueryEscape(fragmentFixture)
 	a := transportPeer + "splithttp&path=%2Fedge&mode=stream-one&host=test.example"
 	b := transportPeer + "grpc&serviceName=Hello&mode=multi&authority=test.example"
 	c := transportPeer + "tcp" + mask
 	data := []byte(strings.Join([]string{a, b, c, transportPeer + "tcp", transportPeer + "tcp&fm=" + base64.RawURLEncoding.EncodeToString([]byte(fragmentFixture))}, "\n"))
-	manual, e := f.Parse(data)
+	manual, e := Parse(data)
 	if e != nil || len(manual) != 4 {
 		t.Fatal("manual import or mask identity", e)
 	}
@@ -75,7 +73,7 @@ func TestDesktopTransportCatalog(t *testing.T) {
 	}
 	path := filepath.Join(t.TempDir(), "catalog.db")
 	refresh := func() {
-		if err := f.replace(path, "Trial", "https://example.test", []byte(base64.StdEncoding.EncodeToString(data)), &subscriptionUpdate{}); err != nil {
+		if err := replace(path, "Trial", "https://example.test", []byte(base64.StdEncoding.EncodeToString(data)), &subscriptionUpdate{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -117,7 +115,7 @@ func TestDesktopTransportCatalog(t *testing.T) {
 				t.Fatal("fragment chain")
 			}
 		}
-		reload, _, err := f.EditConnection(path, Edit{ID: s.ID, Replacement: transportPeer + "ws&path=%2Ftest" + mask})
+		reload, _, err := EditConnection(path, Edit{ID: s.ID, Replacement: transportPeer + "ws&path=%2Ftest" + mask})
 		if !reload || err != nil {
 			t.Fatal("replacement", err)
 		}
@@ -130,20 +128,19 @@ func TestDesktopTransportCatalog(t *testing.T) {
 }
 
 func TestDesktopTransportRejectsLoss(t *testing.T) {
-	f := Formats{}
 	for _, opts := range []string{"xhttp&mode=broken", "xhttp&path=relative", "grpc&authority=x%0ay", "grpc&mode=multi&flow=xtls-rprx-vision", "xhttp&extra=x", "grpc&serviceName=a&serviceName=b", "tcp&fm=" + url.QueryEscape(`{"tcp":[{"type":"fragment","settings":{"length":0}}]}`)} {
-		if _, err := f.Parse([]byte(transportPeer + opts)); err == nil {
+		if _, err := Parse([]byte(transportPeer + opts)); err == nil {
 			t.Fatal("invalid options accepted")
 		}
 	}
 	for _, bad := range []string{`"length":1,"length":2`, `"length":1,"script":"x"`, `"length":1,"delay":-1`, `"length":"5-2"`, `"length":2,"lengths":[3]`, `"length":2,"delays":[1001]`} {
 		line := transportPeer + "tcp&fm=" + url.QueryEscape(`{"tcp":[{"type":"fragment","settings":{`+bad+`}}]}`)
-		rows, e := f.parseList([]byte(line), true)
+		rows, e := parseList([]byte(line), true)
 		if e != nil || len(rows) != 1 || rows[0].UnsupportedKey == "" || rows[0].Issue != "mask" {
 			t.Fatal("mask silently removed", bad)
 		}
 	}
-	s, e := f.parse(transportPeer + "tcp")
+	s, e := parseConnection(transportPeer + "tcp")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -160,7 +157,6 @@ func TestDesktopTransportRejectsLoss(t *testing.T) {
 }
 
 func TestDesktopTransportModes(t *testing.T) {
-	f := Formats{}
 	for _, network := range []string{"xhttp", "grpc"} {
 		modes := []string{"", "auto", "packet-up", "stream-up", "stream-one"}
 		if network == "grpc" {
@@ -168,7 +164,7 @@ func TestDesktopTransportModes(t *testing.T) {
 		}
 		for _, mode := range modes {
 			link := transportPeer + network + "&mode=" + mode + "&fm=" + url.QueryEscape(fragmentFixture)
-			s, err := f.parse(link)
+			s, err := parseConnection(link)
 			if err != nil || !identity(s).ValidForService() {
 				t.Fatalf("%s %q failed round trip", network, mode)
 			}

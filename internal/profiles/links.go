@@ -30,6 +30,7 @@ var uuid = regexp.MustCompile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-
 // Server is the persisted schema, separate from the core's runtime JSON.
 type Server struct {
 	desktopFields
+	Pool           *Pool  `json:",omitempty"`
 	UnsupportedKey string `json:",omitempty"`
 	Issue          string `json:",omitempty"` // catalog-only diagnostic, never sent to the service
 	SpiderX        string
@@ -42,6 +43,13 @@ type Server struct {
 	Transport, Path, WSHost                    string
 	ALPN                                       string
 	Obfs, ObfsPassword                         string
+}
+
+func matchKey(s Server) Server {
+	if s.Scheme == "balancer" || s.UnsupportedKey != "" {
+		return Server{Scheme: s.Scheme, Label: s.Label, UnsupportedKey: s.UnsupportedKey}
+	}
+	return identity(s)
 }
 
 func identity(s Server) Server { s.Label = ""; s.ID = ""; s.Issue = ""; return s }
@@ -76,6 +84,7 @@ func hostname(s string) (string, error) {
 	}
 	return strings.ToLower(host), nil
 }
+
 func parseLink(line string) (Server, error) {
 	var s Server
 	if len(line) > 8192 || !clean(line) {
@@ -172,9 +181,15 @@ func parseLink(line string) (Server, error) {
 			return s, badLink
 		}
 		// Browser labels in panel exports are not QUIC TLS settings.
-		s.Fingerprint = get("fp")
+		s.Fingerprint = strings.ToLower(get("fp"))
 		if !validFingerprint(s.Fingerprint) {
 			return s, badLink
+		}
+		if q.Has("fm") {
+			s.QUIC, e = parseQUIC(get("fm"))
+			if e != nil {
+				return s, badLink
+			}
 		}
 		if q.Has("obfs") || q.Has("obfs-password") {
 			s.Obfs, s.ObfsPassword = get("obfs"), get("obfs-password")
@@ -240,7 +255,7 @@ func parseLink(line string) (Server, error) {
 		default:
 			return s, badLink
 		}
-		s.Fingerprint = get("fp")
+		s.Fingerprint = strings.ToLower(get("fp"))
 		if !validFingerprint(s.Fingerprint) {
 			return s, badLink
 		}
@@ -282,7 +297,7 @@ func parseLink(line string) (Server, error) {
 
 func validFingerprint(v string) bool {
 	switch v {
-	case "", "chrome", "firefox", "safari", "edge", "ios", "android", "random", "randomized":
+	case "", "chrome", "firefox", "safari", "edge", "ios", "android", "random", "randomized", "qq", "360", "randomizednoalpn", "hellogolang":
 		return true
 	}
 	return false
@@ -293,7 +308,7 @@ func linkText(raw []byte) (string, error) {
 		return "", errors.New("empty or oversized import")
 	}
 	body := strings.TrimSpace(strings.TrimPrefix(string(raw), "\ufeff"))
-	if !strings.Contains(body, "://") {
+	if !strings.Contains(body, "://") && !strings.HasPrefix(body, "{") && !strings.HasPrefix(body, "[") {
 		var err error
 		body, err = decode(body)
 		if err != nil {
@@ -303,8 +318,7 @@ func linkText(raw []byte) (string, error) {
 	return body, nil
 }
 
-func Parse(raw []byte) ([]Server, error)                   { return parseList(raw, false) }
-func (formats Formats) Parse(raw []byte) ([]Server, error) { return formats.parseList(raw, false) }
+func Parse(raw []byte) ([]Server, error) { return parseList(raw, false) }
 
 var schemeName = regexp.MustCompile("^[a-zA-Z][a-zA-Z0-9+.-]{0,31}$")
 
@@ -335,10 +349,15 @@ func fragmentOnly(value string) bool {
 	return true
 }
 
-func (formats Formats) subscriptionFallback(line string) (Server, bool) {
+func subscriptionFallback(line string) (Server, bool) {
 	u, err := url.Parse(line)
-	if err != nil || len(line) > 65536 || !clean(line) {
+	if len(line) > 65536 || !clean(line) {
 		return Server{}, false
+	}
+	if err != nil {
+		row, ok := unavailableLink(line)
+		row.Issue = "parameters"
+		return row, ok
 	}
 	issue := "parameters"
 	q, _ := url.ParseQuery(u.RawQuery)
@@ -346,8 +365,23 @@ func (formats Formats) subscriptionFallback(line string) (Server, bool) {
 	case "vless", "trojan", "hysteria2", "hy2", "socks", "socks5", "ss":
 		if _, e := hostname(u.Hostname()); e != nil {
 			issue = "host"
+			if u.Hostname() != "" && strings.Trim(u.Hostname(), "0123456789") == "" {
+				issue = "placeholder"
+			}
+		} else if q.Get("insecure") == "1" || q.Get("allowInsecure") == "1" || q.Get("insecure") == "true" || q.Get("allowInsecure") == "true" {
+			issue = "insecure"
+		} else if q.Has("extra") {
+			if extra, err := parseExtra(q.Get("extra")); err != nil || (extra.Download.Port != 0 && q.Get("mode") == "stream-one") {
+				issue = "extra"
+			}
 		} else if q.Has("fm") {
 			issue = "mask"
+		} else if u.Scheme == "vless" && !uuid.MatchString(u.User.Username()) {
+			issue = "uuid"
+		} else if q.Get("sni") != "" {
+			if _, e := hostname(q.Get("sni")); e != nil {
+				issue = "sni"
+			}
 		}
 	default:
 		issue = "protocol"
@@ -389,10 +423,7 @@ func unavailableLink(line string) (Server, bool) {
 	return Server{Scheme: scheme, Label: strings.TrimSpace(label), UnsupportedKey: fmt.Sprintf("%x", sha256.Sum256([]byte(scheme+"://"+raw)))}, true
 }
 
-// Formats applies the same capabilities to initial import, refresh and edits.
-type Formats struct{}
-
-func (formats Formats) parse(line string) (Server, error) {
+func parseConnection(line string) (Server, error) {
 	if scheme, _, _ := strings.Cut(line, ":"); strings.EqualFold(scheme, "vless") {
 		return parseDesktopVLESS(line)
 	}
@@ -400,13 +431,26 @@ func (formats Formats) parse(line string) (Server, error) {
 }
 
 func parseList(raw []byte, subscription bool) ([]Server, error) {
-	return (Formats{}).parseList(raw, subscription)
+	return parseDrafts(raw, subscription, nil)
 }
-
-func (formats Formats) parseList(raw []byte, subscription bool) ([]Server, error) {
+func parseDrafts(raw []byte, subscription bool, drafts map[string]string) ([]Server, error) {
 	body, err := linkText(raw)
 	if err != nil {
 		return nil, err
+	}
+	if strings.HasPrefix(body, "{") || strings.HasPrefix(body, "[") {
+		rows := mergePools(nil, []byte(body))
+		if len(rows) == 0 {
+			return nil, badLink
+		}
+		if !subscription {
+			for _, row := range rows {
+				if row.Pool == nil {
+					return nil, badLink
+				}
+			}
+		}
+		return rows, nil
 	}
 	var out []Server
 	seen := map[Server]bool{}
@@ -415,18 +459,21 @@ func (formats Formats) parseList(raw []byte, subscription bool) ([]Server, error
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		s, e := formats.parse(line)
+		s, e := parseConnection(line)
 		if e != nil {
 			if !subscription {
 				return nil, fmt.Errorf("line %d: %w", i+1, badLink)
 			}
 			var ok bool
-			s, ok = formats.subscriptionFallback(line)
+			s, ok = subscriptionFallback(line)
 			if !ok {
 				continue
 			}
 		}
-		key := identity(s)
+		if s.UnsupportedKey != "" && drafts != nil {
+			drafts[s.UnsupportedKey] = line
+		}
+		key := matchKey(s)
 		if seen[key] {
 			continue
 		}

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"zakopw/lab/xray/meter"
+	"zakopw/internal/xray/meter"
 )
 
 func TestTrialMeterCancellation(t *testing.T) {

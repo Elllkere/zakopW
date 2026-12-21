@@ -3,6 +3,7 @@ package policy
 import (
 	"errors"
 	"net/netip"
+	"strconv"
 )
 
 // Only the router pool and the client's own FakeIP ranges may have their
@@ -119,6 +120,24 @@ func (p Plan) XrayCore(dnsPort int, ordered bool) (Object, error) {
 		dnsOut["rules"] = append(rr, obj{"action": "hijack"})
 	}
 	capture["sniffing"] = obj{"enabled": true, "destOverride": sniff, "ipsExcluded": excludedIPs(pools)}
+	if b := p.Balance; b != nil {
+		// Keep upstream for metering and DNS dialerProxy. Loopback redispatches
+		// only to the pool rule. An unmatched dispatch must never recurse or go direct.
+		out[0] = obj{"tag": "pool-reject", "protocol": "blackhole"}
+		out = append(out, obj{"tag": "upstream", "protocol": "loopback", "settings": obj{"inboundTag": "balance-in"}})
+		for i, m := range b.Members {
+			node := obj{}
+			for k, v := range m {
+				node[k] = v
+			}
+			node["tag"] = "node-" + strconv.Itoa(i)
+			out = append(out, node)
+		}
+		rules = append([]obj{{"type": "field", "inboundTag": []string{"balance-in"}, "balancerTag": "pool"}}, rules...)
+		rules = append(rules, obj{"type": "field", "inboundTag": []string{"capture"}, "outboundTag": "upstream"})
+		routing["balancers"] = []obj{{"tag": "pool", "selector": []string{"node-"}, "fallbackTag": "pool-reject", "strategy": obj{"type": "leastLoad", "settings": b.Settings}}}
+		cfg["burstObservatory"] = obj{"subjectSelector": []string{"node-"}, "pingConfig": b.Ping}
+	}
 	routing["rules"] = rules
 	cfg["inbounds"], cfg["outbounds"], cfg["routing"] = in, out, routing
 	return cfg, nil

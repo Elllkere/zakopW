@@ -8,11 +8,12 @@ import (
 )
 
 type desktopFields struct {
+	QUIC quicOptions `json:",omitzero"`
 	transportOptions
 	Fragments fragments `json:",omitzero"`
 }
 
-func (s Server) hasMask() bool { return s.Fragments != (fragments{}) }
+func (s Server) hasMask() bool { return s.Fragments != (fragments{}) || s.QUIC != (quicOptions{}) }
 
 func parseDesktopVLESS(line string) (Server, error) {
 	v, e := ParseTrialVLESS(line)
@@ -36,6 +37,7 @@ func parseDesktopVLESS(line string) (Server, error) {
 }
 
 func (s Server) addTransport(put func(string, string)) {
+	put("extra", optionJSON(s.Extra))
 	put("mode", s.Mode)
 	put("serviceName", s.ServiceName)
 	put("authority", s.Authority)
@@ -89,8 +91,15 @@ func (s Server) DesktopOutbound(ep netip.AddrPort) map[string]any {
 			tls["alpn"] = []string{"h3"}
 			stream["network"] = "hysteria"
 			stream["hysteriaSettings"] = obj{"version": 2, "auth": s.Password}
+			mask := obj{}
+			if s.QUIC != (quicOptions{}) {
+				mask["quicParams"] = s.QUIC
+			}
 			if s.Obfs == "salamander" {
-				stream["finalmask"] = obj{"udp": []obj{{"type": "salamander", "settings": obj{"password": s.ObfsPassword}}}}
+				mask["udp"] = []obj{{"type": "salamander", "settings": obj{"password": s.ObfsPassword}}}
+			}
+			if len(mask) > 0 {
+				stream["finalmask"] = mask
 			}
 		}
 	default:

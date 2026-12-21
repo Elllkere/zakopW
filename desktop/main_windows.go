@@ -14,7 +14,6 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 	"zakopw/internal/desk"
 	"zakopw/internal/layout"
-	"zakopw/internal/profiles"
 )
 
 //go:embed all:ui
@@ -35,6 +34,9 @@ func main() {
 		panic(e)
 	}
 	opts := windowOptions(root)
+	if layout.Portable && len(os.Args) == 2 && os.Args[1] == "--after-update" && !finishDesktopUpdate(opts.Bind[0].(*App)) {
+		return
+	}
 	resident(opts, len(os.Args) == 2 && os.Args[1] == "--tray")
 	if e = wails.Run(opts); e != nil {
 		panic(e)
@@ -46,7 +48,7 @@ func windowOptions(root string) *options.App {
 	if e != nil {
 		panic(e)
 	}
-	app := &App{root: root, formats: profiles.Formats{}}
+	app := &App{root: root}
 	return &options.App{
 		Title: "zakopW", Width: 1120, Height: 744, MinWidth: 940, MinHeight: 650, Frameless: true,
 		BackgroundColour:   options.NewRGB(244, 247, 252),

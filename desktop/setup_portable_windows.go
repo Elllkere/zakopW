@@ -54,20 +54,30 @@ func installedNetwork(owner string) (state, product string) {
 		return "conflict", ""
 	}
 	if version, _, _ := key.GetStringValue("PipeVersion"); version != layout.PipeVersion {
-		if version != "" {
+		if version != "" && version != "v2" {
 			return "conflict", ""
 		}
 		return "upgrade", product
 	}
-	return "installed", product
+	version, _, err := key.GetStringValue("PackageVersion")
+	if errors.Is(err, registry.ErrNotExist) {
+		version = "0.19.0"
+	} // First v3 release
+	return serviceCompatibility(version), product
 }
 
 func (a *App) NetworkService() string {
+	if desk.ControlDisabled() {
+		return "missing"
+	}
 	state, _ := installedNetwork(ownerSID())
 	return state
 }
 
 func (a *App) SetupNetwork(action string) error {
+	if desk.ControlDisabled() {
+		return setupError
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	state := a.NetworkService()
@@ -83,6 +93,7 @@ func (a *App) SetupNetwork(action string) error {
 	if (action == "install" && state != "installed") || (action == "remove" && state != "missing") {
 		return setupError
 	}
+	a.upgradePending = false
 	a.revision.Add(1)
 	return nil
 }
@@ -101,6 +112,9 @@ type shellExecInfo struct {
 }
 
 func elevateSetup(action string) error {
+	if desk.ControlDisabled() {
+		return setupError
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return setupError
@@ -132,6 +146,9 @@ func setupCommand(args []string) bool {
 	return true
 }
 func runSetup(install bool, owner string) error {
+	if desk.ControlDisabled() {
+		return setupError
+	}
 	sid, err := windows.StringToSid(owner)
 	if err != nil || !strings.HasPrefix(owner, "S-1-5-21-") || sid.String() != owner || !windows.GetCurrentProcessToken().IsElevated() {
 		return setupError

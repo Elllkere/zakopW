@@ -1,3 +1,6 @@
 # Auto detect text files and perform LF normalization
 * text=auto
-/lab/xray/*.patch text eol=lf
+/internal/xray/*.patch text eol=lf
+/internal/xray/*.go.txt text eol=lf
+/internal/xray/**/*.go text eol=lf
+/internal/dnsmanager/wmi_windows.go text eol=lf

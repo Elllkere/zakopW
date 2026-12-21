@@ -9,10 +9,10 @@ import (
 
 // Only comparable, bounded settings cross the service boundary. The runtime
 // layer type and nesting are fixed here, never supplied by the catalog.
-type fragment struct {
+type Fragment struct {
 	Packets, Lengths, Delays, MaxSplit string
 }
-type fragments [4]fragment
+type fragments [4]Fragment
 
 type span string
 
@@ -104,7 +104,7 @@ func parseFragments(data []byte) (fragments, error) {
 		if e != nil {
 			return fragments{}, badLink
 		}
-		result[i] = fragment{packets, lengths, delays, string(c.MaxSplit)}
+		result[i] = Fragment{packets, lengths, delays, string(c.MaxSplit)}
 	}
 	return result, nil
 }
@@ -112,7 +112,7 @@ func parseFragments(data []byte) (fragments, error) {
 func (f fragments) mask() json.RawMessage {
 	var m fragmentMask
 	for _, v := range f {
-		if v == (fragment{}) {
+		if v == (Fragment{}) {
 			break
 		}
 		c := fragmentSettings{Packets: v.Packets, MaxSplit: span(v.MaxSplit)}

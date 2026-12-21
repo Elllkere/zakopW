@@ -6,8 +6,8 @@ func TestInstalledCore(t *testing.T) {
 	if !Pilot {
 		t.Skip("installed editions only")
 	}
-	if CoreFile != "xray.exe" || PipeVersion != "v2" || XrayRoots() != "roots.pem" {
-		t.Fatal("installed editions must use Xray, the v2 service and the installed CA bundle")
+	if CoreFile != "xray.exe" || PipeVersion != "v3" || XrayRoots() != "roots.pem" {
+		t.Fatal("installed editions must use Xray, the v3 service and the installed CA bundle")
 	}
 	if ControllerAllowed() {
 		t.Fatal("a test executable must never be accepted as the installed controller")

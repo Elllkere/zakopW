@@ -248,11 +248,14 @@ func resident(opts *options.App, hidden bool) {
 			if !a.tray.start(a, opts.Title) && hidden {
 				a.show()
 			}
-			if layout.Portable || desk.CanControl() {
+			if !desk.ControlDisabled() && (layout.Portable || desk.CanControl()) {
 				a.mu.Lock()
 				a.restoreSession()
 				a.mu.Unlock()
 				go a.monitor(ctx)
+				if layout.Portable {
+					go a.monitorReleases(ctx)
+				}
 			}
 		})
 		if ready != nil {

@@ -52,7 +52,15 @@ func (c Config) Apps() []string {
 	return c.Processes
 }
 
+type Balance struct {
+	Endpoints []netip.AddrPort
+	Members   []Object
+	Ping      Object
+	Settings  Object
+}
 type Plan struct {
+	Downloads          []netip.AddrPort `json:"-"`
+	Balance            *Balance         `json:"-"`
 	Keywords, Patterns []string
 	Config
 	ProcessNames   []string `json:"-"`

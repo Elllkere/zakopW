@@ -19,7 +19,7 @@ func TestDesktopServiceTransports(t *testing.T) {
 	const base = "vless://384e2db8-42b6-49ad-9a7c-542ef2d03152@203.0.113.8:443?security=tls&sni=test.example&type="
 	const mask = `{"tcp":[{"type":"fragment","settings":{"length":12,"delay":"1-3","packets":"tlshello"}}]}`
 	for _, args := range []string{"xhttp&mode=auto&path=%2Fedge", "grpc&mode=multi&serviceName=Test", "tcp&fm=" + url.QueryEscape(mask), "ws&fm=" + url.QueryEscape(mask)} {
-		servers, err := (profiles.Formats{}).Parse([]byte(base + args))
+		servers, err := profiles.Parse([]byte(base + args))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -62,7 +62,7 @@ func TestDesktopServiceProtocols(t *testing.T) {
 		{"socks", "socks5://demo:pass@203.0.113.8:1080"},
 		{"socks", "socks5://203.0.113.8:1080"},
 	} {
-		rows, err := (profiles.Formats{}).Parse([]byte(test.link))
+		rows, err := profiles.Parse([]byte(test.link))
 		if err != nil || len(rows) != 1 {
 			t.Fatal(test.protocol, err)
 		}
@@ -167,5 +167,60 @@ func TestDesktopServiceTrial(t *testing.T) {
 	a.Server.Label = "unexpected"
 	if _, err := servicePlanFor(t.Context(), a, dns); err == nil {
 		t.Fatal("unvalidated service metadata")
+	}
+}
+
+func TestDesktopBalance(t *testing.T) {
+	links := []string{
+		"vless://384e2db8-42b6-49ad-9a7c-542ef2d03152@203.0.113.8:443?security=tls&sni=test.example&type=xhttp&mode=auto&extra=" + url.QueryEscape(`{"xPaddingBytes":"100-1000","xmux":{"maxConcurrency":"4-8"},"downloadSettings":{"address":"203.0.113.99","port":8443,"network":"xhttp","security":"tls","tlsSettings":{"serverName":"down.example","alpn":["h2"]},"xhttpSettings":{"path":"/download","host":"down.example","extra":{"xmux":{"maxConcurrency":"2-4"}}}}}`),
+		"hy2://demo@203.0.113.9:443?sni=example.org&fm=" + url.QueryEscape(`{"quicParams":{"congestion":"bbr","maxIdleTimeout":30}}`),
+		"trojan://demo@203.0.113.10:443?sni=example.org&fp=qq",
+	}
+	s := profiles.Server{Scheme: "balancer", Pool: &profiles.Pool{Ping: profiles.PingConfig{Destination: "http://www.gstatic.com/generate_204", Connectivity: "https://www.google.com/generate_204", HTTPMethod: "GET", Interval: "10m", Timeout: "10s", Sampling: 3}, Expected: 1, Tolerance: 1, MaxRTT: "2s", Baselines: []string{"100ms"}}}
+	for _, line := range links {
+		rows, e := profiles.Parse([]byte(line))
+		if e != nil {
+			t.Fatal(e)
+		}
+		m := rows[0]
+		m.Label = ""
+		s.Pool.Members = append(s.Pool.Members, m)
+	}
+	for _, mode := range []string{"selective", "global"} {
+		a := &desk.Activation{Server: s, Mode: mode, Rules: []policy.Rule{}}
+		p, e := servicePlanFor(t.Context(), a, netip.MustParseAddr("10.0.2.3"))
+		if e != nil {
+			t.Fatal(e)
+		}
+		cfg, argv, e := coreConfig(p)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if len(p.Downloads) != 1 || p.Downloads[0] != netip.MustParseAddrPort("203.0.113.99:8443") {
+			t.Fatal("download endpoint missing from the plan")
+		}
+		obs := cfg["burstObservatory"].(policy.Object)
+		ping := obs["pingConfig"].(policy.Object)
+		if ping["httpMethod"] != "GET" || ping["sampling"] != 3 || ping["interval"] != "10m" ||
+			ping["timeout"] != "10s" || ping["destination"] != "http://www.gstatic.com/generate_204" ||
+			ping["connectivity"] != "https://www.google.com/generate_204" {
+			t.Fatal("unexpected observatory settings")
+		}
+		raw, _ := json.Marshal(cfg)
+		for _, key := range []string{"downloadSettings", "203.0.113.99", "leastLoad", "balance-in", "pool-reject", "node-0", "node-1", "node-2", "quicParams", "xPaddingBytes"} {
+			if !bytes.Contains(raw, []byte(key)) {
+				t.Fatal(key)
+			}
+		}
+		if cfg["outbounds"].([]policy.Object)[0]["protocol"] != "blackhole" {
+			t.Fatal("unsafe fallback")
+		}
+		if core := os.Getenv("ZAKOPW_XRAY_VALIDATE"); core != "" {
+			cmd := exec.Command(core, append([]string{"run", "-test"}, argv[1:]...)...)
+			cmd.Stdin = bytes.NewReader(validationRoots(raw))
+			if output, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%s: %v %s", mode, err, output)
+			}
+		}
 	}
 }

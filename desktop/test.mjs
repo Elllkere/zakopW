@@ -12,7 +12,10 @@ const browser = await chromium.launch({
   args: ['--allow-file-access-from-files'],
 })
 try {
-  const page = await browser.newPage({ locale: 'ru-RU', viewport: { width: 1120, height: 744 } })
+  const page = await browser.newPage({
+    locale: 'ru-RU',
+    viewport: { width: 1120, height: 744 },
+  })
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
   page.on('console', (m) => {
@@ -79,6 +82,36 @@ try {
         },
       ],
     }
+    if (location.hash === '#balance') {
+      Object.assign(entries[0], {
+        Scheme: 'balancer',
+        Host: '',
+        Port: 0,
+        Label: '🇳🇱 Авто',
+        Endpoints: [
+          { Host: 'first.example', Port: 443, Scheme: 'vless', Transport: 'tcp' },
+          { Host: 'second.example', Port: 8443, Scheme: 'vless', Transport: 'grpc' },
+          { Host: '2001:db8::1', Port: 443, Scheme: 'trojan', Transport: 'tcp' },
+        ],
+      })
+    }
+    if (location.hash === '#editor') {
+      entries.push({
+        ...entries[0],
+        ID: '2',
+        Selected: false,
+        Subscription: false,
+        Source: 'Manual',
+      })
+      entries.push({ ...entries[0], ID: '3', Selected: false })
+      entries.push({
+        ...entries[0],
+        ID: '',
+        Selected: false,
+        Source: 'Empty',
+        SourceOnly: true,
+      })
+    }
     if (location.hash === '#countries') {
       entries[0].Transport = 'xhttp'
       entries[0].FinalMask = true
@@ -137,8 +170,28 @@ try {
     }
     if (location.hash === '#limits') {
       for (const [id, usage] of [
-        ['over', { HasUsed: true, HasTotal: true, HasExpiry: true, Used: 12, Total: 8, Expires: 100 }],
-        ['free', { HasUsed: true, HasTotal: true, HasExpiry: true, Used: 0, Total: 0, Expires: 0 }],
+        [
+          'over',
+          {
+            HasUsed: true,
+            HasTotal: true,
+            HasExpiry: true,
+            Used: 12,
+            Total: 8,
+            Expires: 100,
+          },
+        ],
+        [
+          'free',
+          {
+            HasUsed: true,
+            HasTotal: true,
+            HasExpiry: true,
+            Used: 0,
+            Total: 0,
+            Expires: 0,
+          },
+        ],
         ['unknown', {}],
       ])
         entries.push({
@@ -157,10 +210,12 @@ try {
     if (location.hash === '#waiting') data.State = 'waiting'
     let service = location.hash === '#upgrade' ? 'upgrade' : location.hash === '#portable' ? 'missing' : ''
     if (service) data.State = 'offline'
+    data.Version = '1.0.0'
     data.Edition = service ? 'Portable' : 'Lab'
     const prefs = { AutoStart: false, CloseToTray: true }
     window.runtime = {
       EventsOn: (event, fn) => {
+        if (event === 'release-checked') window.simulateRelease = fn
         if (event === 'tray-change') {
           window.simulateTray = (mode) => {
             data.Mode = mode
@@ -174,6 +229,14 @@ try {
     window.go = {
       main: {
         App: {
+          CheckUpdate: async (force) => {
+            window.forcedUpdateCheck = force
+            return window.mockRelease ?? { Status: 'current', Version: '1.0.0' }
+          },
+          InstallUpdate: async (version) => {
+            window.requestedVersion = version
+            return 'invalid'
+          },
           NetworkService: async () => service,
           SetupNetwork: async (action) => {
             if (window.cancelSetup) {
@@ -194,7 +257,10 @@ try {
           },
           OpenSettings: async () => window.filePreview ?? null,
           ApplySettings: async (file, usePrefs) => {
-            window.applyCall = { file: JSON.parse(JSON.stringify(file)), usePrefs }
+            window.applyCall = {
+              file: JSON.parse(JSON.stringify(file)),
+              usePrefs,
+            }
             data.Mode = file.mode
             if (usePrefs) Object.assign(prefs, file.preferences)
           },
@@ -214,6 +280,25 @@ try {
             if (data.State === 'connected') generation++
           },
           Paste: async () => window.mockPaste,
+          ConnectionIssue: async (edit) => (edit.Host === 'wrong' ? 'host' : ''),
+          RevealConnection: async (_id, _index, field) =>
+            field === 'Draft' ? 'vmess://demo' : '11111111-2222-4333-8444-555555555555',
+          ConnectionFields: async (id, member) => ({
+            Mode: '',
+            RawOnly: id === '7',
+            HasDraft: id === '7',
+            Scheme: 'vless',
+            Transport: 'tcp',
+            ...entries[0].Endpoints?.[member],
+            SNI: 'demo.example.org',
+            Flow: '',
+            Fingerprint: 'chrome',
+            User: '',
+            Password: '',
+            Obfs: '',
+            PublicKey: '',
+            Fragments: [],
+          }),
           EditConnection: async (edit) => {
             window.edited = edit
           },
@@ -226,7 +311,13 @@ try {
           ChooseSiteIcon: async () => window.mockSVG ?? '',
           CheckWebsite: async (url) => {
             window.customRequest = url
-            return { State: 'ok', Path: 'outside', Status: 200, Millis: 20, Country: '' }
+            return {
+              State: 'ok',
+              Path: 'outside',
+              Status: 200,
+              Millis: 20,
+              Country: '',
+            }
           },
           CheckSite: async (id) => {
             window.requests ??= []
@@ -248,6 +339,15 @@ try {
               Path: ['youtube', 'discord', 'cloudflare'].includes(id) ? 'tun' : 'outside',
             }
           },
+          CheckConnection: async (ID, mode) => [
+            {
+              ID,
+              Country: 'NL',
+              Millis: mode === 'tcp' ? 18 : 42,
+              Members: [135, mode === 'tcp' ? 18 : 42, -1],
+              Partial: false,
+            },
+          ],
           CheckConnections: async (ids, mode) => {
             window.checked ??= []
             window.checked.push(...ids)
@@ -257,6 +357,13 @@ try {
               Country:
                 mode === 'https' ? { 1: 'NL', 2: 'US', 3: 'JP', 4: '', 5: 'FI', 6: 'FR' }[ID] || '' : '',
               Millis: mode === 'tcp' ? 18 : [0, 42, 38, 95, -1, 64, 57][ID],
+              ...(ID === '1' && location.hash === '#balance'
+                ? {
+                    Partial: true,
+                    Members: [0, 42, -1],
+                    ...(window.incomplete ? { Millis: -1, Members: [0, 0, -1] } : {}),
+                  }
+                : {}),
             }))
           },
           CancelChecks: async () => window.finish?.(),
@@ -264,7 +371,10 @@ try {
           Subscription: async (name, address, original, follow, hours) => {
             if (original !== entries[0].Source || address !== '') throw Error()
             entries[0].Source = name
-            Object.assign(entries[0].Schedule, { Follow: follow, Hours: hours })
+            Object.assign(entries[0].Schedule, {
+              Follow: follow,
+              Hours: hours,
+            })
           },
           WaitPhase: async () => window.testPhase ?? 'service',
           Status: async () => data.State,
@@ -274,6 +384,12 @@ try {
           },
           Catalog: async (action, name, value) => {
             if (action === 'refresh') {
+              if (location.hash === '#editor') {
+                window.batch ??= []
+                window.batch.push(name)
+                if (name === 'Demo') throw 'Сервер подписки не ответил вовремя. Повторите попытку.'
+                return
+              }
               if (name !== entries[0].Source) throw Error()
               window.refreshed = { name, state: data.State }
               entries[0].Schedule.Updated += 3600
@@ -382,7 +498,11 @@ try {
   assert.equal(await page.locator('.usage progress').evaluate((el) => el.position), 0.25)
   await shot('usage')
   await page.evaluate(
-    () => (window.mockPaste = { Text: 'https://demo.example.org/feed', Subscription: true }),
+    () =>
+      (window.mockPaste = {
+        Text: 'https://demo.example.org/feed',
+        Subscription: true,
+      }),
   )
   await page.locator('[data-paste]').click()
   assert.equal(await page.locator('dialog input').first().inputValue(), 'Subscription-1')
@@ -630,7 +750,13 @@ try {
       return Math.abs(y(el.querySelector('input')) - y(el.querySelector('svg'))) < 1
     }),
   )
-  await page.evaluate(() => (window.mockPaste = { Text: 'socks5://203.0.113.1:1080', Subscription: false }))
+  await page.evaluate(
+    () =>
+      (window.mockPaste = {
+        Text: 'socks5://203.0.113.1:1080',
+        Subscription: false,
+      }),
+  )
   await page.keyboard.press('Control+v')
   assert.equal(await page.locator('dialog input').first().inputValue(), 'Manual-1')
   assert.equal(await page.locator('dialog textarea').inputValue(), 'socks5://203.0.113.1:1080')
@@ -641,7 +767,7 @@ try {
   await page.locator('[data-host]').fill('changed.example.org')
   await shot('subscription-entry')
   await page.locator('dialog input[type=checkbox]').check()
-  await page.locator('dialog textarea').fill('socks5://203.0.113.8:8080')
+  await page.locator('[data-replacement]').fill('socks5://203.0.113.8:8080')
   await page.locator('dialog .primary').click()
   await page.getByRole('status').click()
   assert.equal(await page.evaluate(() => window.edited.Replacement), 'socks5://203.0.113.8:8080')
@@ -872,10 +998,32 @@ try {
     await page.evaluate((value) => (window.testPhase = value), phase)
     await page.locator('.hero p').filter({ hasText: text }).waitFor()
   }
+  const headerUpdate = page.locator('header [data-header-update]')
+  await page.evaluate(() => window.simulateRelease({ Status: 'available', Version: '1.1.0' }))
+  assert.equal(await headerUpdate.count(), 0)
   await page.goto(new URL('./ui/dist/index.html#portable', import.meta.url).href)
   await page.reload()
   await page.locator('.hero p').filter({ hasText: 'Служба не установлена' }).waitFor()
   await shot('idle-dark')
+  assert.equal(await page.evaluate(() => window.forcedUpdateCheck), false)
+  assert.equal(await headerUpdate.count(), 0)
+  await page.evaluate(() => window.simulateRelease({ Status: 'available', Version: '1.1.0' }))
+  await page.locator('header [data-header-update] + [aria-label="Reload"]').waitFor()
+  await button('Обновить zakopW · v1.1.0').click()
+  await page.locator('dialog').getByText('Обновить v1.1.0', { exact: true }).waitFor()
+  assert.equal(await page.evaluate(() => window.requestedVersion), undefined)
+  await page.evaluate(() => window.simulateRelease({ Status: 'available', Version: '1.2.0' }))
+  await page.locator('dialog .primary').click()
+  await page.locator('dialog [role=alert]').filter({ hasText: 'проверить пакет' }).waitFor()
+  assert.equal(await page.evaluate(() => window.requestedVersion), '1.1.0')
+  await page.keyboard.press('Escape')
+  await page.evaluate(() => window.simulateRelease({ Status: 'failed', Version: '1.2.0' }))
+  await button('Обновить zakopW · v1.2.0').waitFor()
+  await page.evaluate(() => {
+    delete window.requestedVersion
+    window.simulateRelease({ Status: 'current', Version: '1.0.0' })
+  })
+  await headerUpdate.waitFor({ state: 'detached' })
   await click('Подключения')
   await page.locator('[data-entry="1"] .timing').click()
   await button('Открыть настройки').waitFor()
@@ -894,6 +1042,15 @@ try {
   await click('Подключиться')
   await click('Открыть настройки')
   await page.locator('[data-setup]').waitFor()
+  await page.locator('[data-app-update]').filter({ hasText: 'актуальная версия' }).waitFor()
+  await page.evaluate(() => (window.mockRelease = { Status: 'available', Version: '1.1.0' }))
+  await page.locator('[data-check-update]').click()
+  await page.locator('[data-install-update]').click()
+  assert.equal(await page.evaluate(() => window.forcedUpdateCheck), true)
+  await page.locator('dialog .primary').click()
+  await page.locator('dialog [role=alert]').filter({ hasText: 'проверить пакет' }).waitFor()
+  assert.equal(await page.evaluate(() => window.requestedVersion), '1.1.0')
+  await page.keyboard.press('Escape')
   await shot('portable')
   await page.locator('[data-setup]').click()
   await page.evaluate(() => (window.cancelSetup = true))
@@ -921,7 +1078,10 @@ try {
   await click('Настройки')
   await page.locator('[data-service]').filter({ hasText: 'обновите службу' }).waitFor()
   await page.locator('[data-setup]').click()
-  await page.locator('dialog').getByText(/заменит ядро на Xray/).waitFor()
+  await page
+    .locator('dialog')
+    .getByText(/для поддержки балансировщиков/)
+    .waitFor()
   await page.locator('dialog .primary').click()
   await page.locator('[data-service]').filter({ hasText: 'Служба установлена' }).waitFor()
   await page.goto(new URL('./ui/dist/index.html#groups', import.meta.url).href)
@@ -929,7 +1089,11 @@ try {
   await click('Подключения')
   const badRow = page.locator('[data-entry="7"]')
   assert.ok(await badRow.locator('[data-select]').isDisabled())
-  assert.equal(await badRow.locator('[data-edit],[data-address],.timing').count(), 0)
+  assert.equal(await badRow.locator('[data-address],.timing').count(), 0)
+  await badRow.locator('[data-edit]').click()
+  await page.locator('[data-reveal=Draft]').click()
+  assert.equal(await page.locator('[data-replacement]').inputValue(), 'vmess://demo')
+  await page.keyboard.press('Escape')
   assert.equal(((await badRow.innerText()).match(/Demo/g) || []).length, 1)
   assert.equal(await page.locator('.server').count(), 3)
   await page.locator('[data-entry="8"] .profile-issue').filter({ hasText: 'Без фрагментации' }).waitFor()
@@ -1018,6 +1182,92 @@ try {
   await click('Тесты')
   assert.equal(await page.locator('[data-site]').count(), 8)
   assert.equal(await page.locator('[data-site=discord]').count(), 0)
+  await page.goto(new URL('./ui/dist/index.html#balance', import.meta.url).href)
+  await page.reload()
+  await click('Подключения')
+  const auto = page.locator('[data-entry="1"]')
+  await auto.getByText(/Балансировщик.*leastLoad × 3/).waitFor()
+  assert.equal(await auto.locator('.endpoint').count(), 0)
+  await auto.locator('[data-address]').click()
+  await auto.getByText(/first.example:443/).waitFor()
+  assert.equal(await auto.locator('.endpoint').count(), 3)
+  assert.ok((await auto.innerText()).includes('[2001:db8::1]:443'))
+  await page.evaluate(() => (window.incomplete = true))
+  await click('Проверить список')
+  await auto.locator('.timing').filter({ hasText: 'Не завершено' }).waitFor()
+  await page.evaluate(() => (window.incomplete = false))
+  await click('Проверить список')
+  await auto.locator('.timing').filter({ hasText: '42 мс' }).waitFor()
+  assert.match(await auto.locator('.endpoint').first().innerText(), /Не проверен/)
+  await auto.locator('.timing').click()
+  await auto.locator('.timing').filter({ hasText: '2/3' }).waitFor()
+  assert.match(await auto.locator('.endpoint').first().innerText(), /135 мс/)
+  assert.match(await auto.locator('.endpoint').last().innerText(), /Нет ответа/)
+  await shot('balancer')
+  // A refresh while a test is in flight must not attach old times to new exits.
+  await page.evaluate(() => {
+    const app = window.go.main.App
+    const measure = app.CheckConnection
+    app.CheckConnection = async (...args) => {
+      const results = await measure(...args)
+      const next = await app.Load()
+      next.Entries[0].Endpoints[0].Host = 'refreshed.example'
+      next.Revision = (next.Revision ?? 0) + 1
+      app.Load = async () => next
+      app.Revision = async () => next.Revision
+      await new Promise((resolve) => (window.finishRefresh = resolve))
+      return results
+    }
+  })
+  await auto.locator('.timing').click()
+  await auto.getByText(/refreshed.example:443/).waitFor()
+  await page.evaluate(() => window.finishRefresh())
+  await auto.locator('.timing:not(:disabled)').waitFor()
+  assert.equal(await auto.locator('.member-ms').count(), 0)
+  await auto.locator('[data-edit]').click()
+  await page.getByRole('button', { name: 'Выход балансировщика' }).click()
+  await page.locator('dialog [data-value="1"]').click()
+  await page.locator('[data-service-name]').waitFor()
+  assert.equal(await page.locator('[data-host]').inputValue(), 'second.example')
+  await page.keyboard.press('Escape')
+  await page.goto(new URL('./ui/dist/index.html#editor', import.meta.url).href)
+  await page.reload()
+  await click('Подписки')
+  await click('Обновить все')
+  await page.getByText('Обновлено подписок 1 / 2', { exact: true }).waitFor()
+  assert.deepEqual(await page.evaluate(() => window.batch), ['Demo', 'Empty'])
+  await page.locator('.subscription-row .bad').filter({ hasText: 'не ответил' }).waitFor()
+  await click('Подключения')
+  await page.locator('[data-entry="2"] [data-edit]').click()
+  assert.equal(await page.locator('[data-overwrite]').count(), 0)
+  assert.equal(await page.locator('[data-user]').inputValue(), '')
+  await page.locator('[data-reveal=User]').click()
+  assert.equal(await page.locator('[data-user]').inputValue(), '11111111-2222-4333-8444-555555555555')
+  await page.locator('[data-reveal=User]').click()
+  assert.equal(await page.locator('[data-user]').inputValue(), '')
+  const host = await page.locator('[data-host]').inputValue()
+  await page.locator('[data-host]').fill('wrong')
+  await page.locator('[data-edit-issue]').waitFor()
+  await page.locator('[data-host]').fill(host)
+  await page.locator('[data-sni]').fill('changed.example.org')
+  await click('Транспорт')
+  await page.locator('[data-value=grpc]').click()
+  await page.locator('[data-service-name]').fill('demo')
+  await shot('manual-key')
+  await page.locator('dialog .primary').click()
+  await page.locator('dialog').waitFor({ state: 'hidden' })
+  const edited = await page.evaluate(() => window.edited)
+  assert.equal(edited.ID, '2')
+  assert.equal(edited.Fields.SNI, 'changed.example.org')
+  assert.equal(edited.Fields.ServiceName, 'demo')
+  assert.equal(edited.Fields.Transport, 'grpc')
+  assert.equal(edited.Fields.User, '')
+  await page.locator('[data-entry="2"] [data-edit]').click()
+  await click('Протокол')
+  await page.locator('[data-value=ss]').click()
+  assert.equal(await page.locator('[data-password]').evaluate((el) => el.required), true)
+  assert.equal(await page.locator('[data-sni]').count(), 0)
+  await page.keyboard.press('Escape')
   for (const [locale, expected] of [
     ['en-GB', 'en'],
     ['de-DE', 'en'],

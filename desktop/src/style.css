@@ -354,6 +354,17 @@ header {
   flex-shrink: 0;
   gap: 3px;
 }
+header h1 {
+  margin-right: auto;
+}
+header .update-ready {
+  color: var(--blue);
+  background: var(--soft);
+}
+header .update-ready:hover {
+  color: var(--panel);
+  background: var(--blue);
+}
 header i {
   background: var(--line);
   height: 22px;
@@ -519,7 +530,11 @@ header i {
 .hero p:not(.bad) {
   color: var(--sub);
 }
-.endpoint {
+.cut .endpoint .member-ms { color:var(--blue); font-variant-numeric:tabular-nums; white-space:nowrap; }
+.cut .endpoint {
+  display:block;
+  white-space: normal;
+  overflow-wrap:anywhere;
   user-select: text;
 }
 .remove-effect {
@@ -1567,11 +1582,6 @@ aside,
     padding-inline: 10px;
     font-size: 13px;
   }
-}
-.edit-endpoint {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 108px;
-  gap: 12px;
 }
 .subscription-row .cut {
   flex: 1;

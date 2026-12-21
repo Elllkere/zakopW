@@ -1,7 +1,9 @@
 package profiles
 
 import (
+	"net/url"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -104,5 +106,126 @@ func TestEditSubscriptionInPlace(t *testing.T) {
 	}
 	if err = undo(); err == nil {
 		t.Fatal("stale rollback succeeded")
+	}
+}
+
+func TestEditFields(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "editor.db")
+	links := []string{
+		hybridVL + "&fm=" + url.QueryEscape(fragmentFixture),
+		transportPeer + "grpc&serviceName=test&mode=multi&authority=example.org",
+		transportPeer + "xhttp&mode=stream-up&path=%2Fa&host=example.org",
+		"hy2://demo@203.0.113.8:443?obfs=salamander&obfs-password=test&sni=example.org",
+		"ss://aes-256-gcm:demo@203.0.113.8:443",
+		"socks5://trial:demo@203.0.113.8:1080",
+		"trojan://demo@203.0.113.8:443?type=ws&path=%2Fa&sni=example.org",
+	}
+	if err := Import(path, "manual", []byte(strings.Join(links, "\n"))); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := List(path)
+	if err != nil || len(rows) != len(links) {
+		t.Fatal("missing manual rows")
+	}
+	for _, row := range rows {
+		f, err := FieldsForEdit(path, row.ID)
+		if err != nil || f.User != "" || f.Password != "" || f.ObfsPassword != "" {
+			t.Fatal("editor disclosed credentials or failed")
+		}
+		edit := Edit{ID: row.ID, Label: row.Label, Host: row.Host, Port: row.Port, Fields: &f}
+		if reload, _, err := EditConnection(path, edit); err != nil || reload {
+			t.Fatal("unchanged fields", row.Scheme, err)
+		}
+		switch f.Scheme {
+		case "vless":
+			switch f.Transport {
+			case "tcp":
+				if len(f.Fragments) != 2 {
+					t.Fatal("lost mask")
+				}
+				f.ShortID = "abcd"
+				f.Fragments[0].Lengths = "22,30-50"
+				f.User = "e27ff672-2667-490d-bfcf-2ac06d507ee1"
+			case "grpc":
+				f.ServiceName = "changed"
+			case "xhttp":
+				f.Mode = "packet-up"
+			}
+		case "socks5":
+			f.Auth = false
+		case "ss":
+			f.Method = "aes-128-gcm"
+		case "trojan":
+			f.Path = "/new"
+		case "hysteria2":
+			f.ObfsPassword = "new"
+		}
+		if reload, _, err := EditConnection(path, edit); err != nil || reload != row.Selected {
+			t.Fatal("save failed", row.Scheme, err)
+		}
+		result, err := Lookup(path, []string{row.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := result[0]
+		if s.Scheme == "vless" {
+			if s.Transport == "tcp" && (s.ShortID != "abcd" || s.User != f.User || s.Fragments[0].Lengths != "22,30-50") ||
+				s.Transport == "grpc" && s.ServiceName != "changed" || s.Transport == "xhttp" && s.Mode != "packet-up" {
+				t.Fatal("lost transport edit")
+			}
+		} else if s.Scheme == "socks5" {
+			if s.User != "" || s.Password != "" {
+				t.Fatal("auth not removed")
+			}
+		} else if s.Password != "demo" || s.Scheme == "ss" && s.Method != "aes-128-gcm" || s.Scheme == "trojan" && s.Path != "/new" || s.Scheme == "hysteria2" && s.ObfsPassword != "new" {
+			t.Fatal("invalid credentials or protocol fields")
+		}
+	}
+}
+
+func TestEditFieldsValidationAndRefresh(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "editor.db")
+	refresh := func() {
+		if err := replace(path, "feed", "https://example.test", []byte(hybridVL), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refresh()
+	old, _ := Active(path)
+	f, err := FieldsForEdit(path, old.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit := Edit{ID: old.ID, Label: old.Label, Host: old.Host, Port: old.Port, Fields: &f}
+	initial := f
+	for _, bad := range []ConnectionFields{
+		{Scheme: "trojan", Transport: "tcp"},
+		{Scheme: "socks5", Auth: true},
+		{Scheme: "unknown"},
+	} {
+		f = bad
+		if _, _, err := EditConnection(path, edit); err == nil {
+			t.Fatal("accepted invalid protocol or missing credentials")
+		}
+	}
+	f = initial
+	for _, layers := range [][]Fragment{{{Lengths: "0"}}, {{Lengths: "10", Delays: "1001"}}, {{Lengths: "20"}, {}, {Lengths: "10"}}, make([]Fragment, 5)} {
+		f.Fragments = layers
+		if _, _, err := EditConnection(path, edit); err == nil {
+			t.Fatal("accepted invalid fragments")
+		}
+	}
+	f = initial
+	f.SNI = "changed.example.org"
+	if reload, _, err := EditConnection(path, edit); err != nil || !reload {
+		t.Fatal("edit subscription", err)
+	}
+	next, _ := Active(path)
+	if next.SNI != f.SNI || next.User != old.User || next.ID != old.ID {
+		t.Fatal("lost selection or credentials")
+	}
+	refresh()
+	if got, err := Active(path); err != nil || got != old {
+		t.Fatal("original not restored")
 	}
 }

@@ -9,7 +9,7 @@ import (
 	"syscall"
 
 	"golang.org/x/sys/windows"
-	"zakopw/lab/xray/meter"
+	"zakopw/internal/xray/meter"
 )
 
 type meterKey struct{}

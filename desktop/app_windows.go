@@ -20,7 +20,9 @@ import (
 )
 
 type App struct {
-	formats                                          profiles.Formats
+	releases                                         releaseSchedule
+	updating                                         atomic.Bool
+	upgradePending                                   bool
 	siteChecks                                       atomic.Int32
 	locating                                         atomic.Bool
 	probes                                           probeState
@@ -44,14 +46,16 @@ type routing struct {
 	DNS  policy.DNSSettings `json:"dns,omitzero"`
 }
 type Snapshot struct {
-	Edition  string
-	DNS      policy.DNSSettings
-	Mode     string
-	Rules    Rules
-	Entries  []profiles.Entry
-	Groups   []profiles.Group
-	State    string
-	Revision uint32
+	Version        string
+	UpgradePending bool
+	Edition        string
+	DNS            policy.DNSSettings
+	Mode           string
+	Rules          Rules
+	Entries        []profiles.Entry
+	Groups         []profiles.Group
+	State          string
+	Revision       uint32
 }
 
 func (a *App) entries() ([]profiles.Entry, error) {
@@ -142,6 +146,8 @@ func (a *App) Load() (Snapshot, error) {
 	default:
 		s.Edition = "Lab"
 	}
+	s.Version = appVersion
+	s.UpgradePending = a.upgradePending
 	s.State = a.Status()
 	a.tray.update(s.State, s.Mode)
 	s.Revision = a.Revision()
@@ -311,9 +317,9 @@ func (a *App) catalog(action, name, value string, follow bool, hours int, group 
 	defer cancel()
 	switch action {
 	case "import":
-		e = a.formats.ImportInto(path, name, []byte(value), group)
+		e = profiles.ImportInto(path, name, []byte(value), group)
 	case "subscribe":
-		e = a.formats.SubscribeWithSchedule(ctx, path, name, strings.TrimSpace(value), follow, hours, group)
+		e = profiles.SubscribeWithSchedule(ctx, path, name, strings.TrimSpace(value), follow, hours, group)
 	case "schedule":
 		e = profiles.EditSubscription(path, name, value, follow, hours, group)
 	case "refresh":
@@ -321,7 +327,7 @@ func (a *App) catalog(action, name, value string, follow bool, hours int, group 
 		// allowing tray disconnects and recovery during the HTTPS request.
 		a.manualRefresh = true
 		a.mu.Unlock()
-		commit := a.formats.PrepareRefresh(ctx, path, name, time.Time{})
+		commit := profiles.PrepareRefresh(ctx, path, name, time.Time{})
 		a.mu.Lock()
 		a.manualRefresh = false
 		if a.exiting.Load() {

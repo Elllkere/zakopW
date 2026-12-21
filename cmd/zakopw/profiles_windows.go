@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"sync"
 	"time"
 
 	"zakopw/internal/desk"
@@ -27,22 +28,87 @@ func profilePlan(ctx context.Context, rules, catalog string, resolver netip.Addr
 	}
 	query, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	ep, err := server.Endpoint(query)
-	if err != nil {
-		return policy.Plan{}, err
-	}
-	outbound := server.DesktopOutbound(ep)
-	if outbound == nil {
-		return policy.Plan{}, errors.New("invalid upstream")
-	}
 	if resolver.IsValid() {
 		cfg, err := desk.ReadRouting(rules)
 		if err != nil {
 			return policy.Plan{}, err
 		}
-		return cfg.CompileFor(ep, outbound, resolver)
+		return compiledProfile(query, server, func(ep netip.AddrPort, out policy.Object) (policy.Plan, error) {
+			return cfg.CompileFor(ep, out, resolver)
+		})
 	}
-	return policy.ReadWithResolver(rules, ep, outbound, resolver)
+	return compiledProfile(query, server, func(ep netip.AddrPort, out policy.Object) (policy.Plan, error) {
+		return policy.ReadWithResolver(rules, ep, out, resolver)
+	})
+}
+
+// Pin every admitted endpoint and check it against the same capture rules.
+// A failed DNS lookup removes that candidate for this session only.
+func compiledProfile(ctx context.Context, s profiles.Server, compile func(netip.AddrPort, policy.Object) (policy.Plan, error)) (policy.Plan, error) {
+	var plan policy.Plan
+	var members []policy.Object
+	var last error
+	candidates := s.Candidates()
+	resolved := make([]profiles.Server, len(candidates))
+	down := make([]netip.AddrPort, len(candidates))
+	slots := make(chan struct{}, 8)
+	pinned := make([]netip.AddrPort, len(candidates))
+	errs := make([]error, len(candidates))
+	var wg sync.WaitGroup
+	for i, m := range candidates {
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			resolved[i], pinned[i], down[i], errs[i] = m.Pin(ctx)
+		})
+	}
+	wg.Wait()
+	var endpoints []netip.AddrPort
+	for i, m := range resolved {
+		ep := pinned[i]
+		if errs[i] != nil {
+			last = errs[i]
+			continue
+		}
+		out := m.DesktopOutbound(ep)
+		if out == nil {
+			return policy.Plan{}, errors.New("invalid upstream")
+		}
+		p, e := compile(ep, out)
+		if e != nil {
+			return policy.Plan{}, e
+		}
+		if down[i].IsValid() {
+			if _, e = compile(down[i], out); e != nil {
+				return policy.Plan{}, e
+			}
+		}
+		if len(members) == 0 {
+			plan = p
+		}
+		if down[i].IsValid() {
+			plan.Downloads = append(plan.Downloads, down[i])
+		}
+		members = append(members, out)
+		endpoints = append(endpoints, ep)
+	}
+	if len(members) == 0 {
+		if last == nil {
+			last = errors.New("no upstream")
+		}
+		return policy.Plan{}, last
+	}
+	if b := s.Pool; b != nil {
+		settings := policy.Object{"expected": b.Expected, "tolerance": b.Tolerance}
+		if b.MaxRTT != "" {
+			settings["maxRTT"] = b.MaxRTT
+		}
+		if len(b.Baselines) > 0 {
+			settings["baselines"] = b.Baselines
+		}
+		plan.Balance = &policy.Balance{Endpoints: endpoints, Members: members, Settings: settings, Ping: b.Ping.Settings()}
+	}
+	return plan, nil
 }
 
 // Sensitive inputs come from stdin, never process arguments.

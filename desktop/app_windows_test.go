@@ -11,6 +11,35 @@ import (
 	"zakopw/internal/policy"
 )
 
+func init() {
+	if !desk.Guest() {
+		desk.DisableControl()
+		return
+	}
+	if _, err := os.Stat(`C:\Lab\guest.marker`); err != nil {
+		desk.DisableControl()
+	}
+}
+
+func TestHostControllerIsolation(t *testing.T) {
+	if desk.Guest() {
+		t.Skip("guest integration tests use the lab controller")
+	}
+	if !desk.ControlDisabled() || desk.CanControl() {
+		t.Fatal("host test process must not access the network controller")
+	}
+	a := &App{ctx: t.Context(), root: t.TempDir()}
+	if a.NetworkService() == "installed" || a.CheckUpdate(false).Status != "unavailable" || a.CheckUpdate(true).Status != "unavailable" {
+		t.Fatal("host integration exposed to a test")
+	}
+	if _, err := a.CheckConnection("unused", "https"); err == nil {
+		t.Fatal("host core available to a test")
+	}
+	if state, err := desk.Send("status"); state != desk.Offline || err == nil {
+		t.Fatal("service dispatch was not disabled")
+	}
+}
+
 func TestLegacyDesktopRules(t *testing.T) {
 	a := App{root: t.TempDir(), ctx: t.Context()}
 	const old = `{"mode":"selective","resolver":"10.0.2.3","processes":["C:\\Test\\App.exe"],"domains":[".example.org"],"prefixes":["203.0.113.1"]}`

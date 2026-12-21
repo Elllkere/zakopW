@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 type source struct {
 	URL     string
 	Servers []Server
+	Drafts  map[string]string `json:",omitempty"`
 	// Only locally edited subscription rows need their provider identity for the next refresh.
 	Originals map[string]Server `json:",omitempty"`
 	Schedule  Schedule
@@ -27,9 +29,14 @@ type catalog struct {
 	sources  map[string]source
 	selected string
 }
+type EndpointInfo struct {
+	Host, Scheme, Transport string
+	Port                    uint16
+}
 type Entry struct {
-	Transport                       string `json:",omitempty"`
-	FinalMask                       bool   `json:",omitempty"`
+	Endpoints                       []EndpointInfo `json:",omitempty"`
+	Transport                       string         `json:",omitempty"`
+	FinalMask                       bool           `json:",omitempty"`
 	Issue                           string
 	Group, SourceGroup              string
 	Moved, Unsupported, SourceOnly  bool
@@ -204,6 +211,12 @@ func ListGroups(path string) ([]Entry, []Group, error) {
 			out = append(out, Entry{ID: s.ID, Issue: s.Issue, Unsupported: s.UnsupportedKey != "", Source: name, Label: s.Label, Scheme: s.Scheme, Host: s.Host, Port: s.Port, Selected: s.ID == c.selected, Subscription: src.URL != "", Schedule: src.Schedule, Group: c.groups.effective(name, s.ID), SourceGroup: c.groups.Defaults[name], Moved: moved})
 			out[len(out)-1].Transport = s.Transport
 			out[len(out)-1].FinalMask = s.hasMask()
+			if s.Pool != nil {
+				row := &out[len(out)-1]
+				for _, m := range s.Pool.Members {
+					row.Endpoints = append(row.Endpoints, EndpointInfo{m.Host, m.Scheme, m.Transport, m.Port})
+				}
+			}
 		}
 	}
 	return out, c.groups.Items, nil
@@ -281,13 +294,21 @@ func uniqueReality(servers []Server) map[Server]int {
 }
 
 func replace(path, name, address string, data []byte, update *subscriptionUpdate) error {
-	return (Formats{}).replace(path, name, address, data, update)
-}
-func (formats Formats) replace(path, name, address string, data []byte, update *subscriptionUpdate) error {
 	if !ValidSubscriptionName(name) || (address == "" && !sourceName.MatchString(name)) {
 		return errors.New("invalid source name")
 	}
-	servers, e := formats.parseList(data, address != "")
+	drafts := map[string]string{}
+	servers, e := parseDrafts(data, address != "", drafts)
+	if update != nil && e == nil && len(update.companion) > 0 {
+		servers = mergePools(servers, update.companion)
+	}
+	used := map[string]string{}
+	for _, s := range servers {
+		if line := drafts[s.UnsupportedKey]; line != "" {
+			used[s.UnsupportedKey] = line
+		}
+	}
+	drafts = used
 	if e != nil {
 		if address != "" {
 			return fmt.Errorf("%w: %w", ErrSubscriptionFormat, e)
@@ -314,18 +335,38 @@ func (formats Formats) replace(path, name, address string, data []byte, update *
 		}
 		ids := map[Server]string{}
 		for _, s := range old.Servers {
-			ids[identity(s)] = s.ID
+			ids[matchKey(s)] = s.ID
 		}
 		if address != "" && exists {
+			// A provider may now supply a usable profile for a formerly
+			// unavailable row. Carry over a manual group only for unique names.
+			oldNames, newNames := map[string]int{}, map[string]int{}
+			for _, s := range old.Servers {
+				oldNames[s.Label]++
+			}
+			for _, s := range servers {
+				newNames[s.Label]++
+			}
+			repaired := map[string]string{}
+			for _, s := range old.Servers {
+				if s.UnsupportedKey != "" && s.Label != "" && oldNames[s.Label] == 1 && newNames[s.Label] == 1 {
+					repaired[s.Label] = s.ID
+				}
+			}
+			for _, s := range servers {
+				if id := repaired[s.Label]; id != "" && ids[matchKey(s)] == "" {
+					ids[matchKey(s)] = id
+				}
+			}
 			previous := uniqueReality(old.Servers)
 			for key, i := range uniqueReality(servers) {
 				if j, ok := previous[key]; ok && i >= 0 && j >= 0 {
-					ids[identity(servers[i])] = old.Servers[j].ID
+					ids[matchKey(servers[i])] = old.Servers[j].ID
 				}
 			}
 		}
 		for i, s := range servers {
-			id := ids[identity(s)]
+			id := ids[matchKey(s)]
 			if id == "" {
 				id = hex.EncodeToString(randBytes())
 			}
@@ -347,7 +388,7 @@ func (formats Formats) replace(path, name, address string, data []byte, update *
 			schedule.RetryAfter = 0
 			schedule.Failure = ""
 		}
-		raw, err := json.Marshal(source{URL: address, Servers: servers, Schedule: schedule})
+		raw, err := json.Marshal(source{URL: address, Servers: servers, Schedule: schedule, Drafts: drafts})
 		if err != nil {
 			return err
 		}
@@ -369,10 +410,7 @@ func randBytes() []byte                          { var b [12]byte; rand.Read(b[:
 func Import(path, name string, raw []byte) error { return replace(path, name, "", raw, nil) }
 
 func ImportInto(path, name string, raw []byte, group string) error {
-	return (Formats{}).ImportInto(path, name, raw, group)
-}
-func (formats Formats) ImportInto(path, name string, raw []byte, group string) error {
-	return formats.replace(path, name, "", raw, &subscriptionUpdate{group: &group})
+	return replace(path, name, "", raw, &subscriptionUpdate{group: &group})
 }
 func subscriptionClient() *http.Client {
 	return &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{DisableKeepAlives: true},
@@ -382,23 +420,38 @@ func Subscribe(ctx context.Context, path, name, address string) error {
 	return SubscribeWithSchedule(ctx, path, name, address, false, 0, "")
 }
 func SubscribeWithSchedule(ctx context.Context, path, name, address string, follow bool, hours int, group string) error {
-	return (Formats{}).SubscribeWithSchedule(ctx, path, name, address, follow, hours, group)
-}
-func (formats Formats) SubscribeWithSchedule(ctx context.Context, path, name, address string, follow bool, hours int, group string) error {
 	if !ValidSubscriptionName(name) || hours < 0 || hours > 8760 {
 		return errors.New("invalid subscription settings")
 	}
 	address = strings.TrimSpace(address)
 	u := subscriptionUpdate{group: &group, schedule: Schedule{Follow: follow, Hours: hours}}
-	data, e := download(ctx, subscriptionClient(), address, &u.schedule.ServerHours, &u.schedule.Usage)
+	data, e := u.download(ctx, subscriptionClient(), address)
+	defer clear(data)
+	defer clear(u.companion)
 	if e != nil {
 		return e
 	}
-	return formats.replace(path, name, address, data, &u)
+	return replace(path, name, address, data, &u)
 }
 func Refresh(ctx context.Context, path, name string) error {
 	return refresh(ctx, path, name, subscriptionClient())
 }
 func refresh(ctx context.Context, path, name string, client *http.Client) error {
 	return prepareRefresh(ctx, path, name, client, time.Time{})()
+}
+
+func (u *subscriptionUpdate) download(ctx context.Context, client *http.Client, address string) ([]byte, error) {
+	raw, e := download(ctx, client, address, &u.schedule.ServerHours, &u.schedule.Usage)
+	if e != nil {
+		return nil, e
+	}
+	body, _ := linkText(raw)
+	for line := range strings.SplitSeq(body, "\n") {
+		uLink, err := url.Parse(strings.TrimSpace(line))
+		if err == nil && uLink.Hostname() != "" && strings.Trim(uLink.Hostname(), "0123456789") == "" && uLink.Scheme != "" {
+			u.companion, _ = downloadAs(ctx, client, address, nil, nil, true)
+			break
+		}
+	}
+	return raw, nil
 }

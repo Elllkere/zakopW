@@ -33,6 +33,9 @@ func ValidSubscriptionURL(address string) bool {
 }
 
 func download(ctx context.Context, client *http.Client, address string, interval *int, usage *Usage) ([]byte, error) {
+	return downloadAs(ctx, client, address, interval, usage, false)
+}
+func downloadAs(ctx context.Context, client *http.Client, address string, interval *int, usage *Usage, structured bool) ([]byte, error) {
 	if !ValidSubscriptionURL(address) {
 		return nil, errors.New("invalid HTTPS subscription URL")
 	}
@@ -41,6 +44,10 @@ func download(ctx context.Context, client *http.Client, address string, interval
 		return nil, errors.New("invalid subscription request")
 	}
 	req.Header.Set("User-Agent", "zakopW/1")
+	if structured {
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("User-Agent", "Happ/2.0 zakopW/1")
+	}
 	res, e := client.Do(req)
 	if e != nil {
 		// Never propagate a transport error containing the subscription URL.
@@ -100,7 +107,7 @@ func SubscriptionPair(ctx context.Context, client *http.Client, address, reality
 }
 
 func matchPair(body []byte, reality, hy2 string) (string, string, error) {
-	h, err := parseLink(hy2)
+	h, err := parseConnection(hy2)
 	if reality == "" || err != nil || h.Scheme != "hysteria2" {
 		return "", "", badLink
 	}
@@ -117,7 +124,7 @@ func matchPair(body []byte, reality, hy2 string) (string, string, error) {
 		if !strings.HasPrefix(line, "hy2://") && !strings.HasPrefix(line, "hysteria2://") {
 			continue
 		}
-		if s, e := parseLink(line); e == nil && identity(s) == identity(h) {
+		if s, e := parseConnection(line); e == nil && identity(s) == identity(h) {
 			return v, line, nil
 		}
 	}
@@ -128,7 +135,7 @@ func findReality(body []byte, wanted string) (string, error) {
 	var match Server
 	var err error
 	if wanted != "" {
-		match, err = parseLink(wanted)
+		match, err = parseConnection(wanted)
 		if err != nil || match.Scheme != "vless" || match.PublicKey == "" {
 			return "", badLink
 		}
@@ -150,7 +157,7 @@ func findReality(body []byte, wanted string) (string, error) {
 		if reason == ErrNoRealityLinks {
 			reason = ErrUnsupportedReality
 		}
-		s, err := parseLink(line)
+		s, err := parseConnection(line)
 		if err != nil || s.PublicKey == "" {
 			continue
 		}
@@ -164,7 +171,7 @@ func findReality(body []byte, wanted string) (string, error) {
 			continue
 		}
 		reason = ErrRealityOptions
-		if s.Transport != match.Transport || s.Flow != match.Flow {
+		if s.Transport != match.Transport || s.Flow != match.Flow || s.desktopFields != match.desktopFields || s.Path != match.Path || s.WSHost != match.WSHost {
 			continue
 		}
 		// The authenticated subscription supplies the complete current

@@ -165,21 +165,16 @@ func servicePlanFor(ctx context.Context, a *desk.Activation, dns netip.Addr) (po
 	}
 	query, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	ep, e := a.Server.Endpoint(query)
-	if e != nil {
-		return policy.Plan{}, e
-	}
-	cfg := policy.Config{DNS: a.DNS, Mode: "selective", Resolver: dns, Server: ep, Rules: a.Rules, DomainSyntax: policy.DomainSyntax}
-	if a.Mode == "global" {
-		cfg.Mode, cfg.Rules = "global", nil
-	}
-	p, e := policy.Compile(cfg)
-	if e != nil {
-		return policy.Plan{}, e
-	}
-	p.Proxy = a.Server.DesktopOutbound(ep)
-	if p.Proxy == nil {
-		return policy.Plan{}, errors.New("unsupported service transport")
-	}
-	return p, nil
+	return compiledProfile(query, a.Server, func(ep netip.AddrPort, out policy.Object) (policy.Plan, error) {
+		cfg := policy.Config{DNS: a.DNS, Mode: "selective", Resolver: dns, Server: ep, Rules: a.Rules, DomainSyntax: policy.DomainSyntax}
+		if a.Mode == "global" {
+			cfg.Mode, cfg.Rules = "global", nil
+		}
+		p, e := policy.Compile(cfg)
+		if e != nil {
+			return policy.Plan{}, e
+		}
+		p.Proxy = out
+		return p, nil
+	})
 }

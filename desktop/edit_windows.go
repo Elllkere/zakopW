@@ -15,10 +15,6 @@ type ClipboardData struct {
 }
 
 func clipboardData(raw string) ClipboardData {
-	return parseClipboard(raw, profiles.Formats{})
-}
-
-func parseClipboard(raw string, formats profiles.Formats) ClipboardData {
 	if len(raw) > 4<<20 {
 		return ClipboardData{}
 	}
@@ -26,7 +22,7 @@ func parseClipboard(raw string, formats profiles.Formats) ClipboardData {
 	if profiles.ValidSubscriptionURL(raw) {
 		return ClipboardData{raw, true}
 	}
-	if _, err := formats.Parse([]byte(raw)); err == nil {
+	if _, err := profiles.Parse([]byte(raw)); err == nil {
 		return ClipboardData{raw, false}
 	}
 	return ClipboardData{}
@@ -39,7 +35,17 @@ func (a *App) Paste() ClipboardData {
 	if err != nil {
 		return ClipboardData{}
 	}
-	return parseClipboard(raw, a.formats)
+	return clipboardData(raw)
+}
+
+func (a *App) ConnectionFields(id string, member int) (profiles.ConnectionFields, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	fields, err := profiles.MemberFields(desk.DB(a.root), id, member)
+	if err != nil {
+		return profiles.ConnectionFields{}, unavailable
+	}
+	return fields, nil
 }
 
 func (a *App) EditConnection(edit profiles.Edit) error {
@@ -57,12 +63,12 @@ func (a *App) EditConnection(edit profiles.Edit) error {
 			return errors.New("Дождитесь восстановления подключения.")
 		}
 	}
-	reload, restore, e := a.formats.EditConnection(path, edit)
+	reload, restore, e := profiles.EditConnection(path, edit)
 	switch {
 	case errors.Is(e, profiles.ErrDuplicate):
 		return errors.New("Такое подключение уже есть в этом источнике.")
 	case e != nil:
-		return errors.New("Проверьте название, адрес, порт или ссылку подключения.")
+		return errors.New("Проверьте параметры подключения и их совместимость с выбранным протоколом.")
 	}
 	a.revision.Add(1)
 	if !reload || state != "connected" {
@@ -81,3 +87,10 @@ func (a *App) EditConnection(edit profiles.Edit) error {
 	}
 	return errors.New("Не удалось применить изменения. Возвращены прежние параметры.")
 }
+
+func (a *App) RevealConnection(id string, member int, field string) (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return profiles.RevealForEdit(desk.DB(a.root), id, member, field)
+}
+func (a *App) ConnectionIssue(edit profiles.Edit) string { return profiles.EditIssue(edit) }

@@ -1,5 +1,19 @@
+export type CheckResult = {
+  ID: string
+  Country: string
+  Millis: number
+  Members?: number[] | null
+  Partial?: boolean
+}
 export type ConnectionGroup = { ID: string; Name: string; Last: string }
+export type Endpoint = {
+  Host: string
+  Port: number
+  Scheme: string
+  Transport?: string
+}
 export type Entry = {
+  Endpoints?: Endpoint[]
   Group: string
   SourceGroup: string
   Moved: boolean
@@ -33,6 +47,41 @@ export type Entry = {
     RetryAfter: number
   }
 }
+export type ConnectionFields = {
+  Host: string
+  Port: number
+  RawOnly: boolean
+  HasDraft: boolean
+  Extra: string
+  QUIC: string
+  Scheme: string
+  Transport: string
+  Path: string
+  WSHost: string
+  Mode: string
+  ServiceName: string
+  Authority: string
+  SNI: string
+  ALPN: string
+  Fingerprint: string
+  Flow: string
+  PublicKey: string
+  ShortID: string
+  SpiderX: string
+  SupportsX25519MLKEM768: string
+  Method: string
+  Obfs: string
+  Auth: boolean
+  User: string
+  Password: string
+  ObfsPassword: string
+  Fragments: {
+    Packets: string
+    Lengths: string
+    Delays: string
+    MaxSplit: string
+  }[]
+}
 export type Action = 'proxy' | 'direct' | 'block'
 export type Rule = {
   name: string
@@ -42,7 +91,12 @@ export type Rule = {
   prefixes: string[]
 }
 export type Rules = Rule[]
-export type DNSProvider = { name: string; protocol: DNS['protocol']; address: string; ip?: string }
+export type DNSProvider = {
+  name: string
+  protocol: DNS['protocol']
+  address: string
+  ip?: string
+}
 export type DNS = {
   protocol: '' | 'system' | 'https' | 'tls' | 'udp' | 'tcp'
   provider: string
@@ -76,7 +130,13 @@ export type SettingsFile = {
   preferences: Preferences
 }
 export type ServiceState = '' | 'missing' | 'installed' | 'conflict' | 'upgrade'
+export type ReleaseInfo = {
+  Status: 'current' | 'available' | 'failed' | 'invalid' | 'empty' | 'unavailable'
+  Version: string
+}
 type Desktop = {
+  CheckUpdate(force: boolean): Promise<ReleaseInfo>
+  InstallUpdate(version: string): Promise<string>
   NetworkService?(): Promise<ServiceState>
 
   SetupNetwork(action: 'install' | 'remove'): Promise<void>
@@ -95,14 +155,20 @@ type Desktop = {
   ChooseSiteIcon(): Promise<string>
   CheckWebsite(address: string): Promise<SiteResult>
   CheckSite(id: string): Promise<SiteResult>
-  CheckConnections(ids: string[], mode: string): Promise<{ ID: string; Country: string; Millis: number }[]>
+  CheckConnections(ids: string[], mode: string): Promise<CheckResult[]>
+  CheckConnection(id: string, mode: string): Promise<CheckResult[]>
   CancelChecks(): Promise<void>
   Paste(): Promise<{ Text: string; Subscription: boolean }>
+  RevealConnection(id: string, member: number, field: string): Promise<string>
+  ConnectionIssue(edit: Parameters<Desktop['EditConnection']>[0]): Promise<string>
+  ConnectionFields(id: string, member: number): Promise<ConnectionFields>
   EditConnection(edit: {
+    Member: number
     ID: string
     Label: string
     Host: string
     Port: number
+    Fields?: ConnectionFields
     Replacement: string
   }): Promise<void>
   ImportInto(name: string, raw: string, group: string): Promise<void>
@@ -116,6 +182,8 @@ type Desktop = {
   ): Promise<void>
   Load(): Promise<{
     Edition: 'Lab' | 'Pilot' | 'Portable'
+    Version: string
+    UpgradePending: boolean
 
     Revision: number
     DNS: DNS
@@ -134,13 +202,14 @@ type Desktop = {
   Status(): Promise<State>
   Traffic(): Promise<Rate>
 }
+type RuntimeEvents = { 'tray-change': string; 'release-checked': ReleaseInfo }
 declare global {
   interface Window {
     go?: { main: { App: Desktop } }
     runtime?: {
       WindowMinimise(): void
       WindowToggleMaximise(): void
-      EventsOn?(name: string, handler: (error: string) => void): () => void
+      EventsOn?<K extends keyof RuntimeEvents>(name: K, handler: (data: RuntimeEvents[K]) => void): () => void
       Quit(): void
     }
   }

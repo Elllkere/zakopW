@@ -143,6 +143,8 @@ func RemoveGroup(path, id string, members bool) error {
 					if g.effective(name, s.ID) != id {
 						return false
 					}
+					delete(src.Drafts, s.UnsupportedKey)
+					delete(src.Drafts, src.Originals[s.ID].UnsupportedKey)
 					delete(src.Originals, s.ID)
 					if s.ID == c.selected {
 						selectedGone = true

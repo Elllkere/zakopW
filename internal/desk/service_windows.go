@@ -35,6 +35,9 @@ type Activation struct {
 }
 
 func servicePID() (uint32, error) {
+	if ControlDisabled() {
+		return 0, errors.New("service control disabled")
+	}
 	scm, e := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
 	if e != nil {
 		return 0, e
@@ -58,6 +61,9 @@ func servicePID() (uint32, error) {
 }
 
 func dialService(ctx context.Context, pid uint32) (net.Conn, error) {
+	if ControlDisabled() {
+		return nil, errors.New("service control disabled")
+	}
 	// Generic write includes FILE_CREATE_PIPE_INSTANCE. Request only data
 	// and attribute rights, without the right to create a competing server.
 	c, e := winio.DialPipeAccess(ctx, servicePipe, windows.GENERIC_READ|windows.FILE_WRITE_DATA)

@@ -51,9 +51,10 @@ func (s Schedule) Due(now time.Time) bool {
 }
 
 type subscriptionUpdate struct {
-	group    *string
-	expected []byte
-	schedule Schedule
+	companion []byte
+	group     *string
+	expected  []byte
+	schedule  Schedule
 }
 
 func SetSchedule(path, name string, follow bool, hours int) error {
@@ -123,16 +124,10 @@ func updateSubscription(path, original, name string, expected []byte, group *str
 // PrepareRefresh downloads without holding the desktop control lock.
 // A zero dueAt requests a manual refresh independent of the schedule.
 func PrepareRefresh(ctx context.Context, path, name string, dueAt time.Time) func() error {
-	return (Formats{}).PrepareRefresh(ctx, path, name, dueAt)
-}
-func (formats Formats) PrepareRefresh(ctx context.Context, path, name string, dueAt time.Time) func() error {
-	return formats.prepareRefresh(ctx, path, name, subscriptionClient(), dueAt)
+	return prepareRefresh(ctx, path, name, subscriptionClient(), dueAt)
 }
 
 func prepareRefresh(ctx context.Context, path, name string, client *http.Client, dueAt time.Time) func() error {
-	return (Formats{}).prepareRefresh(ctx, path, name, client, dueAt)
-}
-func (formats Formats) prepareRefresh(ctx context.Context, path, name string, client *http.Client, dueAt time.Time) func() error {
 	c, e := read(path)
 	if e != nil {
 		return func() error { return e }
@@ -147,15 +142,16 @@ func (formats Formats) prepareRefresh(ctx context.Context, path, name string, cl
 	}
 	expected, _ := json.Marshal(old)
 	u := subscriptionUpdate{expected: expected, schedule: old.Schedule}
-	raw, err := download(ctx, client, old.URL, &u.schedule.ServerHours, &u.schedule.Usage)
+	raw, err := u.download(ctx, client, old.URL)
 	return func() error {
 		defer clear(expected)
+		defer clear(u.companion)
 		defer clear(raw)
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return ctx.Err()
 		}
 		if err == nil {
-			err = formats.replace(path, name, old.URL, raw, &u)
+			err = replace(path, name, old.URL, raw, &u)
 		}
 		if err != nil && (scheduled || errors.Is(err, ErrSubscriptionRateLimit)) {
 			delay := 15 * time.Minute

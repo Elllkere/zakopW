@@ -119,7 +119,7 @@ func TestSubscriptionFinalMask(t *testing.T) {
 		{"type=ws&fm=bad", "mask"},
 		{"type=ws&fm=" + url.QueryEscape(`{"tcp":[{"type":"fragment"}],"udp":[{"type":"noise"}]}`), "mask"},
 		{"type=ws&fm=" + url.QueryEscape(`{"tcp":[{"type":"other"}]}`), "mask"},
-		{"type=tcp&allowInsecure=1&fm=" + url.QueryEscape(mask), "mask"},
+		{"type=tcp&allowInsecure=1&fm=" + url.QueryEscape(mask), "insecure"},
 		{"type=tcp&headerType=http", "parameters"},
 		{"type=tcp&fm=" + url.QueryEscape(mask) + "&fm=bad", "mask"},
 	} {

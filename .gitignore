@@ -7,9 +7,20 @@
 /tmp/
 /coverage/
 /docs/evidence/
-/lab/output/
-/lab/runs/
-/lab/private/
+/lab/
+/cmd/probe/
+/Start-Lab.cmd
+/Start-Discord-Lab.cmd
+/desktop/guest-test.js
+/desktop/guest_windows_test.go
+/desktop/portable_windows_test.go
+/desktop/peers_xray_windows_test.go
+/examples/*vm*.json
+/docs/*-vm.md
+/docs/vm.md
+/docs/lab.md
+/docs/results.md
+/docs/performance.html
 
 # Go, native helpers and Windows resources
 go.work

@@ -9,6 +9,11 @@ import (
 // Reconstruct a supported URI and require a lossless pass through the
 // normal parser. The elevated controller must not trust a serialized Server.
 func (s Server) ValidForService() bool {
+	if s.Pool != nil {
+		p := s.Pool
+		s.Pool = nil
+		return s == (Server{Scheme: "balancer"}) && p.valid()
+	}
 	if s.ID != "" || s.Label != "" || s.Port == 0 {
 		return false
 	}
@@ -28,6 +33,7 @@ func (s Server) ValidForService() bool {
 		u.User = url.UserPassword(s.Method, s.Password)
 	case "hysteria2":
 		u.User = url.User(s.Password)
+		put("fm", s.QUIC.mask())
 		put("obfs", s.Obfs)
 		put("obfs-password", s.ObfsPassword)
 	case "vless", "trojan":
@@ -56,6 +62,6 @@ func (s Server) ValidForService() bool {
 	put("fp", s.Fingerprint)
 	put("sni", s.SNI)
 	u.RawQuery = q.Encode()
-	parsed, err := (Formats{}).parse(u.String())
+	parsed, err := parseConnection(u.String())
 	return err == nil && identity(parsed) == s
 }

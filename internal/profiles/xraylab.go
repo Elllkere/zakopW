@@ -10,9 +10,10 @@ import (
 )
 
 type transportOptions struct {
-	Mode        string `json:",omitempty"`
-	ServiceName string `json:",omitempty"`
-	Authority   string `json:",omitempty"`
+	Extra       xhttpOptions `json:",omitzero"`
+	Mode        string       `json:",omitempty"`
+	ServiceName string       `json:",omitempty"`
+	Authority   string       `json:",omitempty"`
 }
 
 // TrialVLESS retains the original mask only in the console trial. Desktop
@@ -83,6 +84,15 @@ func ParseTrialVLESS(line string) (TrialVLESS, error) {
 			}
 		} else {
 			v.Network = "xhttp"
+			if q.Has("extra") {
+				v.Options.Extra, e = parseExtra(pop("extra"))
+				if e != nil {
+					return v, badLink
+				}
+			}
+			if v.Options.Extra.Download.Port != 0 && mode == "stream-one" {
+				return v, badLink
+			}
 			switch mode {
 			case "", "auto", "packet-up", "stream-up", "stream-one":
 			default:
@@ -130,7 +140,11 @@ func (v TrialVLESS) XrayOutbound(ep netip.AddrPort) map[string]any {
 	case "ws":
 		stream["wsSettings"] = obj{"path": v.Path, "host": v.WSHost}
 	case "xhttp":
-		stream["xhttpSettings"] = obj{"host": v.WSHost, "path": v.Path, "mode": v.Options.Mode}
+		settings := obj{"host": v.WSHost, "path": v.Path, "mode": v.Options.Mode}
+		if v.Options.Extra != (xhttpOptions{}) {
+			settings["extra"] = v.Options.Extra
+		}
+		stream["xhttpSettings"] = settings
 	case "grpc":
 		stream["grpcSettings"] = obj{"serviceName": v.Options.ServiceName, "authority": v.Options.Authority, "multiMode": v.Options.Mode == "multi"}
 	}
