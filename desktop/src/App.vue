@@ -2,7 +2,7 @@
 import type { CheckResult } from './api'
 import { vSmoothDialog } from './smoothDialog'
 import { appError, language, t, setLanguage, translateError } from './i18n'
-import { computed, ref, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { computed, reactive, ref, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import {
   Activity,
   ClipboardPaste,
@@ -358,6 +358,7 @@ function removeProvider() {
 const nextMode = ref<Mode>('selective')
 const globalMode = computed(() => mode.value === 'global')
 const rules = ref<Rules>([])
+const activeRules = computed(() => rules.value.filter((r) => !r.disabled))
 const query = ref(''),
   dialog = ref(''),
   busy = ref(false),
@@ -1023,6 +1024,15 @@ function move(i: number, d: number) {
   next.splice(i + d, 0, item)
   return saveRules(next)
 }
+function toggleRule(i: number) {
+  const next = [...rules.value]
+  const rule = reactive({ ...next[i] })
+  if (rule.disabled) delete rule.disabled
+  else rule.disabled = true
+  keys.set(rule, keyFor(next[i]))
+  next[i] = rule
+  return saveRules(next)
+}
 function confirmRemoval(i: number) {
   index.value = i
   open('removeRule', rules.value[i].name || t.value.rule + (i + 1))
@@ -1058,6 +1068,7 @@ async function commitRule() {
     return
   }
   const next = [...rules.value]
+  if (next[index.value]?.disabled) r.disabled = true
   next[index.value < 0 ? next.length : index.value] = r
   return saveRules(next)
 }
@@ -1488,7 +1499,7 @@ onUnmounted(() => {
             <button v-for="(g, i) in groups" :key="g.key" @click="go(3)">
               <span class="tile" :class="'g' + i"><component :is="g.icon" :size="19" /></span>{{ g.name
               }}<b class="push">{{
-                new Set(rules.flatMap((r) => r[g.key].map((x) => x.toLowerCase()))).size
+                new Set(activeRules.flatMap((r) => r[g.key].map((x) => x.toLowerCase()))).size
               }}</b>
             </button>
           </section>
@@ -1862,7 +1873,7 @@ onUnmounted(() => {
             <p>{{ t.combine }}</p>
           </div>
           <TransitionGroup name="reorder" tag="div">
-            <div class="item rule" v-for="(r, i) in rules" :key="keyFor(r)">
+            <div class="item rule" v-for="(r, i) in rules" :key="keyFor(r)" :class="{ inactive: r.disabled }">
               <span class="position">{{ i + 1 }}</span>
               <button class="ruleName" @click="edit(i)" :disabled="busy">
                 <b class="cut">{{ r.name || t.rule + (i + 1) }}</b>
@@ -1877,6 +1888,15 @@ onUnmounted(() => {
               <span class="badge" :class="r.action"
                 ><component :is="actions[r.action].icon" :size="15" />{{ actions[r.action].label }}</span
               >
+              <button
+                class="pref-switch"
+                role="switch"
+                :aria-label="r.name || t.rule + (i + 1)"
+                :aria-checked="!r.disabled"
+                :data-tip="r.disabled ? t.enableRule : t.disableRule"
+                :disabled="busy"
+                @click="toggleRule(i)"
+              ></button>
               <div class="tools">
                 <button
                   v-for="d in [-1, 1]"

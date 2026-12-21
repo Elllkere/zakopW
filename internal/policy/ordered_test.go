@@ -17,6 +17,28 @@ import (
 func orderedConfig(rules ...Rule) Config {
 	return Config{Mode: "selective", Resolver: netip.MustParseAddr("10.0.2.3"), Server: netip.MustParseAddrPort("10.0.2.2:1080"), Rules: rules}
 }
+func TestDisabledRules(t *testing.T) {
+	first := Rule{Disabled: true, Action: "direct", Prefixes: []string{"203.0.113.1"}, Processes: []string{"app.exe"}}
+	middle := Rule{Action: "proxy", Prefixes: first.Prefixes, Processes: first.Processes}
+	last := Rule{Disabled: true, Action: "block", Domains: []string{"private.example"}, Processes: []string{"other.exe"}, Prefixes: []string{"10.0.2.2"}}
+	p, err := Compile(orderedConfig(first, middle, last))
+	if err != nil || len(p.Rules) != 1 || p.Rules[0].Action != "proxy" || len(p.Domains) != 0 ||
+		len(p.ProcessNames) != 1 || p.ProcessNames[0] != "app.exe" || !p.Routes.Contains(netip.MustParseAddr("203.0.113.1")) {
+		t.Fatal("disabled rule affected capture or priority", err)
+	}
+	wire, err := json.Marshal(p.Rules)
+	if err != nil || bytes.Contains(wire, []byte("disabled")) {
+		t.Fatal("unexpected service field", err)
+	}
+	p, err = Compile(orderedConfig(first, last))
+	if err != nil || p.Rules == nil || len(p.Rules)+len(p.ProcessNames)+len(p.Routes)+len(p.Domains) != 0 {
+		t.Fatal("all disabled must compile as empty ordered rules", err)
+	}
+	last.Disabled = false
+	if _, err := Compile(orderedConfig(first, last)); err == nil {
+		t.Fatal("activation must revalidate endpoint conflicts")
+	}
+}
 func TestDirectExceptions(t *testing.T) {
 	p, e := Compile(orderedConfig(
 		Rule{Action: "block", Prefixes: []string{"203.0.113.10"}},

@@ -11,9 +11,22 @@ import (
 type Rule struct {
 	Name      string   `json:"name"`
 	Action    string   `json:"action"`
+	Disabled  bool     `json:"disabled,omitempty"`
 	Processes []string `json:"processes"`
 	Domains   []string `json:"domains"`
 	Prefixes  []string `json:"prefixes"`
+}
+
+// ActiveRules keeps the order and returns an explicit empty list when all
+// rules are off. A nil list would select the legacy configuration format.
+func ActiveRules(rules []Rule) []Rule {
+	active := make([]Rule, 0, len(rules))
+	for _, r := range rules {
+		if !r.Disabled {
+			active = append(active, r)
+		}
+	}
+	return active
 }
 
 func bare(s string) bool { return !strings.ContainsAny(s, "\\/:") }
@@ -33,7 +46,7 @@ func compileOrdered(c Config) (Plan, error) {
 	var bypass Prefixes
 	lastCapture := -1
 	for i, r := range rules {
-		if r.Action != "direct" {
+		if !r.Disabled && r.Action != "direct" {
 			lastCapture = i
 		}
 	}
@@ -49,6 +62,9 @@ func compileOrdered(c Config) (Plan, error) {
 		}
 		if len(r.Name) > 512 {
 			return bad("Слишком длинное название.")
+		}
+		if r.Disabled {
+			continue
 		}
 		for _, s := range r.Processes {
 			path := s
@@ -120,7 +136,7 @@ func compileOrdered(c Config) (Plan, error) {
 	if e != nil {
 		return Plan{}, e
 	}
-	p.Rules = rules
+	p.Rules = ActiveRules(rules)
 	p.Domains = selected
 	for _, x := range parsed {
 		p.addDomain(x)

@@ -536,6 +536,8 @@ const messages = {
     'First match wins, from top to bottom. Other traffic goes directly.',
   ],
   addRule: ['Добавить правило', 'Add rule'],
+  enableRule: ['Включить правило', 'Enable rule'],
+  disableRule: ['Отключить правило', 'Disable rule'],
   noRules: ['Пока нет правил', 'No rules yet'],
   combine: [
     'Объедините процессы, домены и IP в одном правиле. Достаточно совпадения любого условия.',

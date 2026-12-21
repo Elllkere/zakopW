@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/netip"
 	"os"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -186,6 +187,8 @@ func (a *App) apply(action string) (string, error) {
 		s.Label, s.ID = "", ""
 		if opts.Mode == "global" {
 			r = Rules{}
+		} else {
+			r = policy.ActiveRules(r)
 		}
 		return &desk.Activation{Mode: opts.Mode, LAN: opts.LAN.Active(), DNS: opts.DNS.Active(), Server: s, Rules: r}, nil
 	})
@@ -518,7 +521,8 @@ func (a *App) commitRouting(previous routing, old Rules, opts routing, r Rules, 
 	if !rulesChanged && opts.Mode == previous.Mode && opts.DNS.Equal(previous.DNS) && opts.LAN == previous.LAN {
 		return nil
 	}
-	restart := (rulesChanged && opts.Mode == "selective") || opts.Mode != previous.Mode ||
+	activeChanged := rulesChanged && opts.Mode == "selective" && !reflect.DeepEqual(policy.ActiveRules(old), policy.ActiveRules(r))
+	restart := activeChanged || opts.Mode != previous.Mode ||
 		!opts.DNS.Active().Equal(previous.DNS.Active()) || opts.LAN.Active() != previous.LAN.Active()
 	connected := restart && a.Status() == "connected"
 	if err := a.storeProfile(opts, r); err != nil {

@@ -86,6 +86,7 @@ export type Action = 'proxy' | 'direct' | 'block'
 export type Rule = {
   name: string
   action: Action
+  disabled?: boolean
   processes: string[]
   domains: string[]
   prefixes: string[]

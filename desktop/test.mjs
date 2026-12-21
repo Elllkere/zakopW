@@ -215,7 +215,7 @@ try {
     }
     let service = location.hash === '#upgrade' ? 'upgrade' : location.hash === '#portable' ? 'missing' : ''
     if (service) data.State = 'offline'
-    data.Version = '1.0.2'
+    data.Version = '1.0.3'
     data.Edition = service ? 'Portable' : 'Lab'
     const prefs = { AutoStart: false, CloseToTray: true }
     window.runtime = {
@@ -240,7 +240,7 @@ try {
         App: {
           CheckUpdate: async (force) => {
             window.forcedUpdateCheck = force
-            return window.mockRelease ?? { Status: 'current', Version: '1.0.2' }
+            return window.mockRelease ?? { Status: 'current', Version: '1.0.3' }
           },
           InstallUpdate: async (version) => {
             window.requestedVersion = version
@@ -395,6 +395,7 @@ try {
           Status: async () => data.State,
           Validate: async () => {},
           Save: async (r) => {
+            if (window.failRuleSave) throw 'Сохранение не удалось'
             data.Rules = JSON.parse(JSON.stringify(r))
           },
           Catalog: async (action, name, value) => {
@@ -748,9 +749,22 @@ try {
   const plainNotice = page.locator('.rules > small[data-rule-notice]')
   assert.equal(await plainNotice.innerText(), 'При применении правил активные соединения TUN прервутся.')
   assert.equal(await plainNotice.evaluate((el) => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)')
+  const cloudflare = page.getByRole('switch', { name: 'Cloudflare' })
+  assert.equal(await cloudflare.getAttribute('aria-checked'), 'true')
+  await page.evaluate(() => (window.failRuleSave = true))
+  await cloudflare.click()
+  await page.getByText('Сохранение не удалось', { exact: true }).first().waitFor()
+  assert.equal(await cloudflare.getAttribute('aria-checked'), 'true')
+  await page.evaluate(() => (window.failRuleSave = false))
+  await cloudflare.click()
+  assert.equal(await cloudflare.getAttribute('aria-checked'), 'false')
+  await page.getByText('Правила сохранены', { exact: true }).waitFor({ state: 'hidden' })
   await shot('rules')
   await button('Ниже').first().click()
   assert.equal(await page.locator('.ruleName b').first().innerText(), 'Discord и браузер')
+  assert.equal(await page.evaluate(async () => (await window.go.main.App.Load()).Rules[1].disabled), true)
+  await cloudflare.click()
+  assert.equal(await cloudflare.getAttribute('aria-checked'), 'true')
   await button('Изменить').first().click()
   await page.locator('#domains').fill('goog\nequal:google.com')
   await page.locator('.scopeNotice').waitFor()
@@ -777,6 +791,7 @@ try {
   assert.equal(saved[3].domains.length, 2)
   assert.equal(saved[3].action, 'block')
   await page.getByText('Правила сохранены', { exact: true }).waitFor()
+  await page.getByRole('switch', { name: 'Видеосвязь' }).click()
   await button('Изменить').last().click()
   await page.locator('dialog input').fill('Изменено')
   await click('Готово')
@@ -784,6 +799,7 @@ try {
     await page.evaluate(async () => (await window.go.main.App.Load()).Rules.at(-1).name),
     'Изменено',
   )
+  assert.equal(await page.getByRole('switch', { name: 'Изменено' }).getAttribute('aria-checked'), 'false')
   await page.locator('.rule .tools').last().locator('button').last().click()
   await page.locator('dialog .primary').click()
   assert.equal(await page.evaluate(async () => (await window.go.main.App.Load()).Rules.length), 3)
@@ -1092,7 +1108,7 @@ try {
   await button('Обновить zakopW · v1.2.0').waitFor()
   await page.evaluate(() => {
     delete window.requestedVersion
-    window.simulateRelease({ Status: 'current', Version: '1.0.2' })
+    window.simulateRelease({ Status: 'current', Version: '1.0.3' })
   })
   await headerUpdate.waitFor({ state: 'detached' })
   await click('Подключения')

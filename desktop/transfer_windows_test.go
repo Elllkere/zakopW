@@ -18,7 +18,7 @@ func TestSettingsRoundTrip(t *testing.T) {
 	}
 	original, _ := app.Load()
 	dns := policy.DNSSettings{Protocol: "https", Route: "proxy", Provider: "custom:Home", Custom: []policy.DNSProvider{{Name: "Home", Protocol: "https", Address: "https://dns.example.test/personal-route"}}}
-	rules := Rules{{Name: "Proxy", Action: "proxy", Domains: []string{"discord"}}, {Name: "Direct", Action: "direct", Processes: []string{"test.exe"}}}
+	rules := Rules{{Name: "Proxy", Action: "proxy", Domains: []string{"discord"}}, {Name: "Direct", Action: "direct", Processes: []string{"test.exe"}, Disabled: true}}
 	if e := app.storeProfile(routing{Mode: "global", DNS: dns}, rules); e != nil {
 		t.Fatal(e)
 	}
@@ -52,6 +52,9 @@ func TestSettingsRoundTrip(t *testing.T) {
 	view, e := app.Load()
 	if e != nil || !view.DNS.Equal(dns) || view.Mode != "global" || len(view.Rules) != 2 || view.Rules[0].Name != "Proxy" || view.Rules[1].Name != "Direct" || view.Entries[0].ID != original.Entries[0].ID || !view.Entries[0].Selected {
 		t.Fatal("bad restore", e)
+	}
+	if view.Rules[0].Disabled || !view.Rules[1].Disabled {
+		t.Fatal("rule state lost on import")
 	}
 	full, e := app.settingsFile("en", false, true)
 	if e != nil || full.DNS == nil || !full.DNS.Equal(dns) {

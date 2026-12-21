@@ -1201,6 +1201,13 @@ textarea {
 .ruleName:hover b {
   color: var(--blue);
 }
+.rule.inactive .ruleName b,
+.rule.inactive .badge {
+  color: var(--sub);
+}
+.rule.inactive .badge {
+  background: var(--bg);
+}
 .filters,
 .filters small,
 .badge,

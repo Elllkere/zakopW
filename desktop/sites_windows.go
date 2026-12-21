@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -14,6 +15,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"golang.org/x/text/language"
 
 	"zakopw/internal/desk"
 	"zakopw/internal/layout"
@@ -46,20 +49,140 @@ type SiteResult struct {
 	Millis               int64
 }
 
-var regions = map[string]*regexp.Regexp{
-	"youtube": regexp.MustCompile(`"GL"\s*:\s*"([A-Z]{2})"`),
-	"netflix": regexp.MustCompile(`"requestCountry"\s*:\s*"([A-Z]{2})"`),
-	"spotify": regexp.MustCompile(`"countryCode"\s*:\s*"([A-Z]{2})"`),
+var regions = map[string][]*regexp.Regexp{
+	"youtube": {
+		regexp.MustCompile(`"GL"\s*:\s*"([A-Z]{2})"`),
+		regexp.MustCompile(`"(?:countryCode|country_code)"\s*:\s*"([A-Z]{2})"`),
+		regexp.MustCompile(`id="country-code"[^>]*>\s*([A-Z]{2})\s*<`),
+	},
+	"netflix": {regexp.MustCompile(`"requestCountry"\s*:\s*"([a-zA-Z]{2})"`)},
+	"spotify": {regexp.MustCompile(`"countryCode"\s*:\s*"([a-zA-Z]{2})"`)},
+	"gemini":  {regexp.MustCompile(`,2,1,200,"([A-Z]{3})\b`)},
+}
+
+func countryCode(s string) string {
+	r, err := language.ParseRegion(s)
+	if err != nil || !r.IsCountry() || r.IsPrivateUse() || len(r.String()) != 2 {
+		return ""
+	}
+	return r.String()
+}
+
+// Only use fields describing this request. A page's language, an account's
+// country and the CDN location can all differ from the visitor's country.
+func visitorCountry(h http.Header, body []byte) string {
+	var found string
+	conflict := false
+	add := func(raw string) {
+		s := strings.ToUpper(strings.TrimSpace(raw))
+		if len(s) != 2 || s[0] < 'A' || s[0] > 'Z' || s[1] < 'A' || s[1] > 'Z' {
+			return
+		}
+		if code := countryCode(s); code != "" {
+			if found != "" && code != found {
+				conflict = true
+			}
+			found = code
+		}
+	}
+	for _, name := range []string{
+		"CF-IPCountry", "CloudFront-Viewer-Country", "X-Vercel-IP-Country",
+		"X-GeoIP-Country-Code", "X-GeoIP-Country", "X-IP-Country", "X-Geo-Country",
+		"X-Visitor-Country", "X-Visitor-Country-Code", "X-Client-Country", "X-Client-Country-Code",
+	} {
+		for _, v := range h.Values(name) {
+			add(v)
+		}
+	}
+	// Read only top-level fields of a complete JSON object, never arbitrary
+	// country codes from HTML, lists of supported markets or nested profiles.
+	media, _, _ := strings.Cut(h.Get("Content-Type"), ";")
+	if strings.EqualFold(strings.TrimSpace(media), "application/json") {
+		var obj map[string]json.RawMessage
+		if json.Unmarshal(body, &obj) == nil {
+			var ip string
+			_ = json.Unmarshal(obj["ip"], &ip)
+			addr, _ := netip.ParseAddr(ip)
+			for key, value := range obj {
+				switch strings.ReplaceAll(strings.ToLower(key), "_", "") {
+				case "visitorcountry", "visitorcountrycode", "clientcountry", "clientcountrycode",
+					"requestcountry", "requestcountrycode", "ipcountry", "ipcountrycode", "geoipcountrycode":
+				case "countrycode", "country":
+					if !addr.IsGlobalUnicast() || addr.IsPrivate() {
+						continue
+					}
+				default:
+					continue
+				}
+				var s string
+				if json.Unmarshal(value, &s) == nil {
+					add(s)
+				}
+			}
+		}
+	}
+	if conflict {
+		return ""
+	}
+	return found
 }
 
 func siteRegion(id string, body []byte) string {
-	if re := regions[id]; re != nil {
-		if m := re.FindSubmatch(body); len(m) > 1 {
-			return string(m[1])
+	for _, re := range regions[id] {
+		var found string
+		for _, match := range re.FindAllSubmatch(body, -1) {
+			code := countryCode(string(match[1]))
+			if code == "" {
+				continue
+			}
+			// A country selector can also contain a list of supported markets.
+			if found != "" && code != found {
+				return ""
+			}
+			found = code
+		}
+		if found != "" {
+			return found
 		}
 	}
 	return ""
 }
+
+var regionPages = map[string]siteTarget{
+	"spotify": {"www.spotify.com", "/api/content/v1/country-selector?platform=web&format=json", false},
+	"netflix": {"www.netflix.com", "/title/80018499", false},
+	"youtube": {"www.youtube.com", "/premium?hl=en", false},
+	"chatgpt": {"chat.openai.com", "/cdn-cgi/trace", true},
+}
+
+var marketPath = regexp.MustCompile(`^/([a-z]{2})(?:-[a-z]{2})?(?:/|$)`)
+
+func fallbackRegion(ctx context.Context, c *http.Client, id, path string) string {
+	page, ok := regionPages[id]
+	if !ok || path == "" || ctx.Err() != nil {
+		return ""
+	}
+	extra, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	defer cancel()
+	r, body, meta := siteRequest(extra, c, page, page.path, 768<<10)
+	defer clear(body)
+	if r.State != "ok" || r.Path != path {
+		return ""
+	}
+	if page.trace {
+		code, _ := traceCountryFor(body, page.host)
+		return countryCode(code)
+	}
+	if id == "spotify" || id == "netflix" {
+		if m := marketPath.FindStringSubmatch(meta.path); m != nil {
+			if code := countryCode(m[1]); code != "" {
+				return code
+			}
+		}
+	}
+	return siteRegion(id, body)
+}
+
 func siteState(status int, body []byte) string {
 	switch {
 	case status == 403 || status == 401 || status == 451:
@@ -92,14 +215,20 @@ func sitePath(addr net.Addr) string {
 	}
 	return ""
 }
-func siteRequest(ctx context.Context, c *http.Client, target siteTarget, path string, limit int64) (SiteResult, []byte) {
+
+type siteMetadata struct {
+	path   string
+	header http.Header
+}
+
+func siteRequest(ctx context.Context, c *http.Client, target siteTarget, path string, limit int64) (SiteResult, []byte, siteMetadata) {
 	r := SiteResult{State: "failed"}
 	start := time.Now()
 	var route atomic.Value
 	trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { route.Store(sitePath(info.Conn.LocalAddr())) }}
 	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), "GET", "https://"+target.host+path, nil)
 	if err != nil {
-		return r, nil
+		return r, nil, siteMetadata{}
 	}
 	req.Header.Set("Accept", "text/html,application/json,text/plain,*/*")
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
@@ -112,7 +241,7 @@ func siteRequest(ctx context.Context, c *http.Client, target siteTarget, path st
 		} else if errors.As(err, &dns) {
 			r.State = "dns"
 		}
-		return r, nil
+		return r, nil, siteMetadata{}
 	}
 	defer res.Body.Close()
 	r.Status = res.StatusCode
@@ -121,7 +250,7 @@ func siteRequest(ctx context.Context, c *http.Client, target siteTarget, path st
 	if err == nil {
 		r.State = siteState(r.Status, body)
 	}
-	return r, body
+	return r, body, siteMetadata{res.Request.URL.EscapedPath(), res.Header}
 }
 
 func checkSite(ctx context.Context, id string) SiteResult {
@@ -144,40 +273,59 @@ func checkTarget(ctx context.Context, id string, target siteTarget) SiteResult {
 		tr.DialContext = d.DialContext
 	}
 	defer tr.CloseIdleConnections()
+	return checkSiteWithTransport(ctx, id, target, tr)
+}
+
+func checkSiteWithTransport(ctx context.Context, id string, target siteTarget, tr http.RoundTripper) SiteResult {
 	c := &http.Client{Transport: tr, CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) > 4 || req.URL.Scheme != "https" || req.URL.Host != target.host || req.URL.User != nil {
+		if len(via) > 4 || req.URL.Scheme != "https" || req.URL.Host != via[0].URL.Host || req.URL.User != nil {
 			return http.ErrUseLastResponse
 		}
 		return nil
 	}}
-	r, body := siteRequest(ctx, c, target, target.path, 768<<10)
+	limit := int64(768 << 10)
+	if id == "gemini" {
+		// The region marker can follow a large inline application bundle.
+		limit = 4 << 20
+	}
+	r, body, meta := siteRequest(ctx, c, target, target.path, limit)
 	defer clear(body)
 	if r.Status == 0 {
 		return r
 	}
-	if !target.trace {
-		if r.State == "ok" {
-			r.Country = siteRegion(id, body)
+	const tracePath = "/cdn-cgi/trace"
+	if target.path == tracePath || meta.path == tracePath {
+		if code, valid := traceCountryFor(body, target.host); valid {
+			r.Country = countryCode(code)
+		} else if id == "cloudflare" && r.State == "ok" {
+			r.State = "failed"
 		}
+		return r
+	}
+	if r.State == "ok" {
+		r.Country = siteRegion(id, body)
+	}
+	if r.Country == "" {
+		r.Country = visitorCountry(meta.header, body)
+	}
+	if r.Country != "" || r.Path == "" || ctx.Err() != nil {
 		return r
 	}
 	// A separate trace may identify this host's exit even when its landing
 	// page returned a challenge. It must not turn a blocked page into success.
-	if target.path != "/cdn-cgi/trace" {
+	cloudflare := meta.header.Get("CF-Ray") != "" || strings.EqualFold(meta.header.Get("Server"), "cloudflare")
+	if target.trace || (cloudflare && (r.State == "ok" || r.State == "restricted")) {
 		extra, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
-		defer cancel()
-		trRes, b := siteRequest(extra, c, target, "/cdn-cgi/trace", 8192)
+		trRes, b, trMeta := siteRequest(extra, c, target, tracePath, 8192)
+		cancel()
 		defer clear(b)
-		if trRes.State != "ok" || trRes.Path != r.Path {
-			return r
+		if trRes.State == "ok" && trRes.Path == r.Path && trMeta.path == tracePath {
+			code, _ := traceCountryFor(b, target.host)
+			r.Country = countryCode(code)
 		}
-		body = b
 	}
-	code, valid := traceCountryFor(body, target.host)
-	if valid {
-		r.Country = code
-	} else if id == "cloudflare" && r.State == "ok" {
-		r.State = "failed"
+	if r.Country == "" && (target.trace || r.State == "ok") {
+		r.Country = fallbackRegion(ctx, c, id, r.Path)
 	}
 	return r
 }

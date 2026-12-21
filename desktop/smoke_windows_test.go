@@ -237,9 +237,14 @@ func TestNativeWindow(t *testing.T) {
     }
     await app.Catalog('import','Demo','vless://384e2db8-42b6-49ad-9a7c-542ef2d03152@203.0.113.1:443?security=tls&type=tcp#Example');
     const rules=[{name:'Example',action:'proxy',processes:['Discord.exe'],domains:['.example.org'],prefixes:['198.51.100.0/24']},{name:'Block',action:'block',processes:[],domains:['example.com'],prefixes:[]}];
+    rules[1].disabled=true;
     await app.Validate(rules);
     await app.Save(rules);
     const snapshot=await app.Load();
+    if(snapshot.Rules[0].disabled||!snapshot.Rules[1].disabled)throw Error('disabled rule lost');
+    snapshot.Rules[1].disabled=false;
+    await app.Save(snapshot.Rules);
+    if((await app.Load()).Rules[1].disabled)throw Error('rule did not reactivate');
     const entry=snapshot.Entries[0], fields=await app.ConnectionFields(entry.ID,0);
     if(fields.User || fields.Password || fields.Scheme!=='vless' || fields.Fragments.length) throw Error('unexpected edit fields');
     if((await app.RevealConnection(entry.ID,0,'User')).length!==36)throw Error('reveal failed')
