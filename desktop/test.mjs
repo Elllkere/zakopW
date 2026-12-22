@@ -215,7 +215,7 @@ try {
     }
     let service = location.hash === '#upgrade' ? 'upgrade' : location.hash === '#portable' ? 'missing' : ''
     if (service) data.State = 'offline'
-    data.Version = '1.0.4'
+    data.Version = '1.1.0'
     data.Edition = service ? 'Portable' : 'Lab'
     const prefs = { AutoStart: false, CloseToTray: true }
     window.runtime = {
@@ -243,7 +243,7 @@ try {
         App: {
           CheckUpdate: async (force) => {
             window.forcedUpdateCheck = force
-            return window.mockRelease ?? { Status: 'current', Version: '1.0.4' }
+            return window.mockRelease ?? { Status: 'current', Version: '1.1.0' }
           },
           InstallUpdate: async (version) => {
             window.requestedVersion = version
@@ -1115,7 +1115,7 @@ try {
     await page.locator('.hero p').filter({ hasText: text }).waitFor()
   }
   const headerUpdate = page.locator('header [data-header-update]')
-  await page.evaluate(() => window.simulateRelease({ Status: 'available', Version: '1.1.0' }))
+  await page.evaluate(() => window.simulateRelease({ Status: 'available', Version: '1.1.1' }))
   assert.equal(await headerUpdate.count(), 0)
   await page.goto(new URL('./ui/dist/index.html#portable', import.meta.url).href)
   await page.reload()
@@ -1123,21 +1123,21 @@ try {
   await shot('idle-dark')
   assert.equal(await page.evaluate(() => window.forcedUpdateCheck), false)
   assert.equal(await headerUpdate.count(), 0)
-  await page.evaluate(() => window.simulateRelease({ Status: 'available', Version: '1.1.0' }))
+  await page.evaluate(() => window.simulateRelease({ Status: 'available', Version: '1.1.1' }))
   await page.locator('header [data-header-update] + [aria-label="Reload"]').waitFor()
-  await button('Обновить zakopW · v1.1.0').click()
-  await page.locator('dialog').getByText('Обновить v1.1.0', { exact: true }).waitFor()
+  await button('Обновить zakopW · v1.1.1').click()
+  await page.locator('dialog').getByText('Обновить v1.1.1', { exact: true }).waitFor()
   assert.equal(await page.evaluate(() => window.requestedVersion), undefined)
   await page.evaluate(() => window.simulateRelease({ Status: 'available', Version: '1.2.0' }))
   await page.locator('dialog .primary').click()
   await page.locator('dialog [role=alert]').filter({ hasText: 'проверить пакет' }).waitFor()
-  assert.equal(await page.evaluate(() => window.requestedVersion), '1.1.0')
+  assert.equal(await page.evaluate(() => window.requestedVersion), '1.1.1')
   await page.keyboard.press('Escape')
   await page.evaluate(() => window.simulateRelease({ Status: 'failed', Version: '1.2.0' }))
   await button('Обновить zakopW · v1.2.0').waitFor()
   await page.evaluate(() => {
     delete window.requestedVersion
-    window.simulateRelease({ Status: 'current', Version: '1.0.4' })
+    window.simulateRelease({ Status: 'current', Version: '1.1.0' })
   })
   await headerUpdate.waitFor({ state: 'detached' })
   await click('Подключения')
@@ -1159,13 +1159,13 @@ try {
   await click('Открыть настройки')
   await page.locator('[data-setup]').waitFor()
   await page.locator('[data-app-update]').filter({ hasText: 'актуальная версия' }).waitFor()
-  await page.evaluate(() => (window.mockRelease = { Status: 'available', Version: '1.1.0' }))
+  await page.evaluate(() => (window.mockRelease = { Status: 'available', Version: '1.1.1' }))
   await page.locator('[data-check-update]').click()
   await page.locator('[data-install-update]').click()
   assert.equal(await page.evaluate(() => window.forcedUpdateCheck), true)
   await page.locator('dialog .primary').click()
   await page.locator('dialog [role=alert]').filter({ hasText: 'проверить пакет' }).waitFor()
-  assert.equal(await page.evaluate(() => window.requestedVersion), '1.1.0')
+  assert.equal(await page.evaluate(() => window.requestedVersion), '1.1.1')
   await page.keyboard.press('Escape')
   await shot('portable')
   await page.locator('[data-setup]').click()
