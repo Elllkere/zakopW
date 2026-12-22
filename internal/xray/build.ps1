@@ -31,6 +31,9 @@ try{
         $variant='udp'
         if($Rules){
             $variant='rules'
+            git apply --no-index --ignore-space-change "$PSScriptRoot/domain-exclusions.patch"
+            if($LASTEXITCODE){throw 'Xray domain exclusions patch no longer applies'}
+            Copy-Item -LiteralPath "$PSScriptRoot/domain_exclusions_test.go.txt" -Destination common/geodata/zakopw_test.go
             if($Desktop){
                 $variant='desktop'
                 git apply --no-index --ignore-space-change "$PSScriptRoot/trace.patch"
@@ -71,7 +74,7 @@ try{
                 git apply --no-index --ignore-space-change "$PSScriptRoot/installed.patch"
                 if($LASTEXITCODE){throw 'Xray MSI registration patch no longer applies'}
             }
-            go test -mod=readonly -count=1 -run 'TestZakopW|^TestFakeDNSMulti$|^TestFakeDnsHolderCreateMapping$' ./app/router ./internal/zakopwdns ./app/dispatcher ./app/dns ./app/dns/fakedns
+            go test -mod=readonly -count=1 -run 'TestZakopW|^TestFakeDNSMulti$|^TestFakeDnsHolderCreateMapping$' ./common/geodata ./app/router ./internal/zakopwdns ./app/dispatcher ./app/dns ./app/dns/fakedns
             if($LASTEXITCODE){throw 'Xray rules regression tests failed'}
         }
         go build -mod=readonly -trimpath -ldflags "-s -w -X github.com/xtls/xray-core/core.build=676eaf6-zakopW-$variant" -o "$out/xray.exe" ./main

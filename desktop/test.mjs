@@ -215,10 +215,13 @@ try {
     }
     let service = location.hash === '#upgrade' ? 'upgrade' : location.hash === '#portable' ? 'missing' : ''
     if (service) data.State = 'offline'
-    data.Version = '1.0.3'
+    data.Version = '1.0.4'
     data.Edition = service ? 'Portable' : 'Lab'
     const prefs = { AutoStart: false, CloseToTray: true }
     window.runtime = {
+      Quit: () => (window.hiddenToTray = true),
+      WindowMinimise: () => (window.minimized = true),
+      WindowToggleMaximise: () => (window.maximized = !window.maximized),
       EventsOn: (event, fn) => {
         if (event === 'release-checked') window.simulateRelease = fn
         if (event === 'tray-change') {
@@ -240,7 +243,7 @@ try {
         App: {
           CheckUpdate: async (force) => {
             window.forcedUpdateCheck = force
-            return window.mockRelease ?? { Status: 'current', Version: '1.0.3' }
+            return window.mockRelease ?? { Status: 'current', Version: '1.0.4' }
           },
           InstallUpdate: async (version) => {
             window.requestedVersion = version
@@ -508,6 +511,23 @@ try {
     'rgba(0, 0, 0, 0)',
   )
   await shot('idle')
+  for (const control of await page.locator('header .window-control:not(.quit)').all()) {
+    await control.hover()
+    await control.click()
+    assert.equal(await control.evaluate((el) => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)')
+  }
+  assert.ok(await page.evaluate(() => window.minimized && window.maximized))
+  const closeButton = page.locator('header .quit')
+  await closeButton.hover()
+  await page.waitForFunction(() => document.querySelector('header .quit').classList.contains('hovered'))
+  await closeButton.click()
+  assert.equal(await page.evaluate(() => window.hiddenToTray), true)
+  assert.equal(await closeButton.evaluate((el) => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)')
+  await page.mouse.move(10, 10)
+  await closeButton.hover()
+  assert.equal(await closeButton.evaluate((el) => el.classList.contains('hovered')), true)
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+  assert.equal(await closeButton.evaluate((el) => el.classList.contains('hovered')), false)
   assert.equal(await page.evaluate(() => window.trafficCalls), 0)
   await click('Подписки')
   await page.getByText(/Осталось 3 ГиБ \/ 4 ГиБ · До/).waitFor()
@@ -768,13 +788,20 @@ try {
   await button('Изменить').first().click()
   await page.locator('#domains').fill('goog\nequal:google.com')
   await page.locator('.scopeNotice').waitFor()
+  await page.locator('#excludedDomains').fill('equal:mail.google.com\nstarts:ads.')
+  await shot('editor')
+  await page.setViewportSize({ width: 940, height: 650 })
+  assert.ok(await page.locator('dialog[open]').evaluate((el) => el.scrollHeight <= el.clientHeight + 1))
+  await page.setViewportSize({ width: 1120, height: 744 })
   await click('Действие')
   await page.getByRole('option', { name: 'Блокировка' }).waitFor()
-  await shot('editor')
   await page.keyboard.press('Escape')
   await page.keyboard.press('Escape')
   await click('Добавить правило')
   await page.locator('dialog input').fill('Видеосвязь')
+  await page.locator('#excludedDomains').fill('starts:ads.\nSTARTS:ads.\nequal:mail.b.example.org')
+  await page.locator('dialog .primary').click()
+  await page.getByText('Для исключений заполните поле «Домены».').waitFor()
   await page.locator('#domains').fill('a.example.org\n.b.example.org')
   await page.locator('#prefixes').fill('203.0.113.2, 203.0.113.7')
   await page.locator('#processes').fill('Zoom.exe, Discord.exe')
@@ -789,10 +816,12 @@ try {
   assert.equal(saved[3].processes.length, 3)
   assert.equal(saved[3].prefixes.length, 2)
   assert.equal(saved[3].domains.length, 2)
+  assert.deepEqual(saved[3].excludedDomains, ['starts:ads.', 'equal:mail.b.example.org'])
   assert.equal(saved[3].action, 'block')
   await page.getByText('Правила сохранены', { exact: true }).waitFor()
   await page.getByRole('switch', { name: 'Видеосвязь' }).click()
   await button('Изменить').last().click()
+  assert.equal(await page.locator('#excludedDomains').inputValue(), 'starts:ads.\nequal:mail.b.example.org')
   await page.locator('dialog input').fill('Изменено')
   await click('Готово')
   assert.equal(
@@ -1108,7 +1137,7 @@ try {
   await button('Обновить zakopW · v1.2.0').waitFor()
   await page.evaluate(() => {
     delete window.requestedVersion
-    window.simulateRelease({ Status: 'current', Version: '1.0.3' })
+    window.simulateRelease({ Status: 'current', Version: '1.0.4' })
   })
   await headerUpdate.waitFor({ state: 'detached' })
   await click('Подключения')

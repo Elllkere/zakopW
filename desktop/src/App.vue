@@ -97,7 +97,7 @@ const nav = computed(() => [
   { name: t.value.sites, icon: Activity },
   { name: t.value.settings, icon: Settings },
 ])
-const groups = computed(
+const ruleFields = computed(
   () =>
     [
       {
@@ -113,6 +113,13 @@ const groups = computed(
         name: t.value.domains,
         hint: t.value.domainHint,
         example: 'goog\nequal:example.com',
+      },
+      {
+        key: 'excludedDomains',
+        icon: Ban,
+        name: t.value.excludedDomains,
+        hint: t.value.excludedHint,
+        example: 'equal:mail.google.com\nstarts:ads.',
       },
       {
         key: 'prefixes',
@@ -1006,7 +1013,8 @@ const actions = computed(
       block: { value: 'block', label: t.value.block, icon: Ban },
     }) as const,
 )
-const fields = ref({ processes: '', domains: '', prefixes: '' })
+const fields = ref({ processes: '', domains: '', excludedDomains: '', prefixes: '' })
+const groups = computed(() => ruleFields.value.filter((field) => field.key !== 'excludedDomains'))
 function needsFullDNS(value: string) {
   return value.length > 0 && !/^(?:equal:|full:|domain:|sub:|\*?\.)/i.test(value)
 }
@@ -1041,7 +1049,7 @@ function edit(i = -1) {
   index.value = i
   const r = rules.value[i]
   action.value = r?.action ?? 'proxy'
-  for (const { key } of groups.value) fields.value[key] = r?.[key].join('\n') || ''
+  for (const { key } of ruleFields.value) fields.value[key] = r?.[key]?.join('\n') || ''
   open('rule', r?.name ?? '')
 }
 async function commitRule() {
@@ -1052,7 +1060,7 @@ async function commitRule() {
     domains: [],
     prefixes: [],
   }
-  for (const { key } of groups.value) {
+  for (const { key } of ruleFields.value) {
     const unique = new Set<string>()
     const parts = fields.value[key].split(key === 'processes' ? /[\r\n;]+|(?<=\.exe),\s*/i : /[\s,;]+/)
     for (const raw of parts) {
@@ -1060,8 +1068,13 @@ async function commitRule() {
       const id = text.toLowerCase()
       if (!text || unique.has(id)) continue
       unique.add(id)
-      r[key].push(text)
+      const values = (r[key] ??= [])
+      values.push(text)
     }
+  }
+  if (r.excludedDomains?.length && !r.domains.length) {
+    problem.value = t.value.needDomains
+    return
   }
   if (!r.processes.length && !r.domains.length && !r.prefixes.length) {
     problem.value = t.value.needCondition
@@ -1240,6 +1253,20 @@ const labels = computed<Record<string, string>>(() => ({
   reload: t.value.restart,
 }))
 let checking = false
+const windowControls = computed(() => [
+  { action: 'WindowMinimise', label: t.value.minimize, icon: Minus, size: 17 },
+  { action: 'WindowToggleMaximise', label: t.value.maximize, icon: Square, size: 13 },
+  { action: 'Quit', label: t.value.close, icon: X, size: 18 },
+] as const)
+type WindowAction = (typeof windowControls.value)[number]['action']
+const hoveredControl = ref<WindowAction>()
+function resetWindowHover() {
+  hoveredControl.value = undefined
+}
+function controlWindow(action: WindowAction) {
+  resetWindowHover()
+  frame?.[action]()
+}
 let stopTray: (() => void) | undefined
 let stopReleases: (() => void) | undefined
 onMounted(async () => {
@@ -1251,6 +1278,8 @@ onMounted(async () => {
     void refreshStatus()
   })
   window.addEventListener('keydown', shortcut)
+  window.addEventListener('blur', resetWindowHover)
+  document.addEventListener('visibilitychange', resetWindowHover)
   try {
     await api?.SetLanguage(language.value)
     prefs.value = await api?.Preferences()
@@ -1315,6 +1344,8 @@ onUnmounted(() => {
   stopTray?.()
   stopReleases?.()
   window.removeEventListener('keydown', shortcut)
+  window.removeEventListener('blur', resetWindowHover)
+  document.removeEventListener('visibilitychange', resetWindowHover)
   window.removeEventListener('focus', refreshStatus)
   stopChecks()
   clearInterval(tick)
@@ -1379,14 +1410,18 @@ onUnmounted(() => {
           <LoaderCircle v-if="busy" class="spin" :size="18" /><ListRestart v-else :size="21" />
         </button>
         <i></i>
-        <button class="icon" :aria-label="t.minimize" @click="frame?.WindowMinimise()">
-          <Minus :size="17" />
-        </button>
-        <button class="icon" :aria-label="t.maximize" @click="frame?.WindowToggleMaximise()">
-          <Square :size="13" />
-        </button>
-        <button class="icon quit" :aria-label="t.close" @click="frame?.Quit()">
-          <X :size="18" />
+        <button
+          v-for="control in windowControls"
+          :key="control.action"
+          class="icon window-control"
+          :class="{ quit: control.action === 'Quit', hovered: hoveredControl === control.action }"
+          :aria-label="control.label"
+          @pointermove="hoveredControl = control.action"
+          @pointerleave="resetWindowHover"
+          @pointercancel="resetWindowHover"
+          @click="controlWindow(control.action)"
+        >
+          <component :is="control.icon" :size="control.size" />
         </button>
       </header>
       <section class="overview" v-show="page === 0">
@@ -1878,9 +1913,9 @@ onUnmounted(() => {
               <button class="ruleName" @click="edit(i)" :disabled="busy">
                 <b class="cut">{{ r.name || t.rule + (i + 1) }}</b>
                 <span class="filters">
-                  <template v-for="g in groups" :key="g.key">
-                    <small v-if="r[g.key].length" :data-tip="r[g.key].slice(0, 8).join(' · ')"
-                      ><component :is="g.icon" :size="14" />{{ g.name }} · {{ r[g.key].length }}</small
+                  <template v-for="g in ruleFields" :key="g.key">
+                    <small v-if="r[g.key]?.length" :data-tip="r[g.key]?.slice(0, 8).join(' · ')"
+                      ><component :is="g.icon" :size="14" />{{ g.name }} · {{ r[g.key]?.length }}</small
                     >
                   </template>
                 </span>
@@ -2311,7 +2346,7 @@ onUnmounted(() => {
             </div>
           </div>
           <div class="explain"><Info :size="16" />{{ t.orHint }}</div>
-          <div v-for="g in groups" :key="g.key" class="ruleField">
+          <div v-for="g in ruleFields" :key="g.key" class="ruleField">
             <label :for="g.key"><component :is="g.icon" :size="17" />{{ g.name }}</label>
             <textarea
               :id="g.key"

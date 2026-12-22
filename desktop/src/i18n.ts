@@ -246,6 +246,12 @@ const messages = {
     'Enter an .exe name to follow it when moved, or a full path to match just one file.',
   ],
   domains: ['Домены', 'Domains'],
+  excludedDomains: ['Исключения', 'Exclusions'],
+  excludedHint: [
+    'Те же префиксы. Исключения действуют только на домены этого правила.',
+    'Use the same prefixes. Exclusions only apply to domains in this rule.',
+  ],
+  needDomains: ['Для исключений заполните поле «Домены».', 'Enter domains before adding exclusions.'],
   domainHint: [
     'Без префикса — содержит. equal: точно · domain: с поддоменами · starts: начало · ends: конец.',
     'Default is contains. equal: exact · domain: include subdomains · starts: prefix · ends: suffix.',
@@ -859,6 +865,7 @@ const errors = new Map<string, string>([
   ],
   ['Выберите действие.', 'Choose an action.'],
   ['Добавьте хотя бы одно условие.', 'Add at least one condition.'],
+  ['Для исключений заполните поле «Домены».', 'Enter domains before adding exclusions.'],
   ['Слишком длинное название.', 'The name is too long.'],
   ['Недопустимое имя приложения.', 'Invalid application name.'],
   [
@@ -883,8 +890,12 @@ export function appError(reason: unknown) {
 export function translateError(message: string) {
   if (language.value === 'ru') return message
   const match = /^Правило (\d+)\. (.*)$/s.exec(message)
-  const prefix = match ? 'Rule ' + match[1] + '. ' : ''
-  const reason = match?.[2] ?? message
+  let prefix = match ? 'Rule ' + match[1] + '. ' : ''
+  let reason = match?.[2] ?? message
+  if (reason.startsWith('Исключения. ')) {
+    prefix += 'Exclusions. '
+    reason = reason.slice('Исключения. '.length)
+  }
   if (reason.startsWith('Некорректное условие домена')) return prefix + 'Invalid domain condition.'
   if (reason.startsWith('Неизвестный префикс'))
     return prefix + 'Unknown prefix. Use equal, domain, keyword, starts or ends.'

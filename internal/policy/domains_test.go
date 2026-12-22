@@ -2,10 +2,73 @@ package policy
 
 import (
 	"encoding/json"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 )
+
+func TestRuleDomainExclusions(t *testing.T) {
+	first := Rule{Action: "block", Domains: []string{"domain:example.org", "goog"},
+		ExcludedDomains: []string{"equal:mail.example.org", "starts:ads.", "ends:.dev.example.org",
+			"*.cdn.example.org", "domain:shop.example.org", "docs", "full:google.com"}}
+	second := Rule{Action: "proxy", Domains: []string{"equal:mail.example.org"}}
+	p, err := Compile(orderedConfig(first, second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, _, _ := p.XrayRules()
+	if len(rows) != 2 || rows[0]["outboundTag"] != "reject" || rows[1]["outboundTag"] != "upstream" {
+		t.Fatal(rows)
+	}
+	filter := rows[0]["domain"].([]string)[0]
+	if !slices.Equal(p.XrayDomains(), []string{filter, "full:mail.example.org"}) {
+		t.Fatal("FakeDNS lost per-rule scope")
+	}
+	positive, negative, ok := strings.Cut(strings.TrimPrefix(filter, "regexp:"), exceptSeparator)
+	if !ok {
+		t.Fatal("missing filter")
+	}
+	in, out := regexp.MustCompile(positive), regexp.MustCompile(negative)
+	for name, want := range map[string]bool{
+		"example.org": true, "notexample.org": false, "exampleXorg": false, "google.com": false,
+		"mail.example.org": false, "new.mail.example.org": true, "ads.example.org": false,
+		"myads.example.org": true, "foo.dev.example.org": false, "cdn.example.org": true,
+		"one.cdn.example.org": false, "shop.example.org": false, "uk.shop.example.org": false,
+		"mydocs.example.org": false, "google.co.uk": true,
+	} {
+		if got := in.MatchString(name) && !out.MatchString(name); got != want {
+			t.Errorf("%s matched = %v", name, got)
+		}
+	}
+}
+
+func TestDomainExclusionScopeAndChanges(t *testing.T) {
+	r := Rule{Action: "proxy", Domains: []string{".example.org"}, ExcludedDomains: []string{"starts:ads."}}
+	p, err := Compile(orderedConfig(r))
+	if err != nil || !slices.Equal(p.DNSNamespaces(), []string{".example.org", "example.org"}) {
+		t.Fatal("exclusions widened DNS scope", err)
+	}
+	r.ExcludedDomains = []string{"keyword:ads"}
+	next, err := Compile(orderedConfig(r))
+	if err != nil || p.SameDomains(next) || p.DomainMarker() == next.DomainMarker() {
+		t.Fatal("changed exclusion did not invalidate DNS set", err)
+	}
+	r.Disabled = true
+	off, err := Compile(orderedConfig(r))
+	if err != nil || len(off.XrayDomains()) != 0 || len(off.DNSNamespaces()) != 0 {
+		t.Fatal("disabled rule affected DNS", err)
+	}
+	for _, invalid := range []Rule{
+		{Action: "proxy", Processes: []string{"app.exe"}, ExcludedDomains: r.ExcludedDomains},
+		{Action: "direct", Domains: r.Domains, ExcludedDomains: []string{"unknown:test"}},
+		{Action: "block", Domains: r.Domains, ExcludedDomains: []string{"starts:.*"}},
+	} {
+		if _, err := Compile(orderedConfig(invalid)); err == nil {
+			t.Fatal("invalid exclusion accepted")
+		}
+	}
+}
 
 func TestKeywordScope(t *testing.T) {
 	for _, tc := range []struct {

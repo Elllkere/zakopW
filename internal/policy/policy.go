@@ -60,6 +60,7 @@ type Balance struct {
 	Settings  Object
 }
 type Plan struct {
+	filteredDNS        []string
 	Downloads          []netip.AddrPort `json:"-"`
 	Balance            *Balance         `json:"-"`
 	Keywords, Patterns []string

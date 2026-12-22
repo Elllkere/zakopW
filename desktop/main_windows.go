@@ -56,7 +56,7 @@ func windowOptions(root string) *options.App {
 		OnStartup:          func(ctx context.Context) { app.ctx = ctx },
 		Windows:            &windows.Options{WebviewUserDataPath: filepath.Join(root, "WebView"), DisablePinchZoom: true},
 		Bind:               []interface{}{app},
-		SingleInstanceLock: &options.SingleInstanceLock{UniqueId: "cd549f91-213d-4876-bcc9-3c2a7ed66cfa", OnSecondInstanceLaunch: func(options.SecondInstanceData) { runtime.WindowUnminimise(app.ctx); runtime.WindowShow(app.ctx) }},
+		SingleInstanceLock: &options.SingleInstanceLock{UniqueId: "cd549f91-213d-4876-bcc9-3c2a7ed66cfa", OnSecondInstanceLaunch: func(options.SecondInstanceData) { app.show() }},
 	}
 }
 

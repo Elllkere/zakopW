@@ -140,8 +140,9 @@ func TestNativeWindow(t *testing.T) {
 			app.exit()
 			return
 		}
-		if guest {
-			h, _, _ := user32.NewProc("FindWindowW").Call(0, uintptr(unsafe.Pointer(wide(opts.Title))))
+		if guest || os.Getenv("ZAKOPW_TRAY_SMOKE") == "1" {
+			app.hideOnClose.Store(true)
+			h := ownWindow(opts.Title)
 			visible := func(want bool) bool {
 				for i := 0; i < 50; i++ {
 					if r, _, _ := user32.NewProc("IsWindowVisible").Call(h); h != 0 && (r != 0) == want {
@@ -151,17 +152,23 @@ func TestNativeWindow(t *testing.T) {
 				}
 				return false
 			}
-			postMessage.Call(app.tray.hwnd.Load(), trayCallback, 1, 0x202)
-			if !visible(true) {
-				done <- "tray did not restore window"
-				app.exit()
-				return
-			}
-			runtime.Quit(ctx)
-			if !visible(false) {
-				done <- "window remained visible"
-				app.exit()
-				return
+			for i := 0; i < 3; i++ {
+				postMessage.Call(app.tray.hwnd.Load(), trayCallback, 1, 0x202)
+				if !visible(true) {
+					done <- "tray did not restore window"
+					app.exit()
+					return
+				}
+				// PostMessage does not give a background process the foreground
+				// rights of a real shell click. Verify activation in the offline VM.
+				front, _, _ := user32.NewProc("GetForegroundWindow").Call()
+				t.Logf("synthetic tray cycle %d foreground=%t", i+1, front == h)
+				runtime.Quit(ctx)
+				if !visible(false) {
+					done <- "window remained visible"
+					app.exit()
+					return
+				}
 			}
 		}
 		runtime.EventsOn(ctx, "test-result", func(args ...interface{}) {
@@ -237,10 +244,12 @@ func TestNativeWindow(t *testing.T) {
     }
     await app.Catalog('import','Demo','vless://384e2db8-42b6-49ad-9a7c-542ef2d03152@203.0.113.1:443?security=tls&type=tcp#Example');
     const rules=[{name:'Example',action:'proxy',processes:['Discord.exe'],domains:['.example.org'],prefixes:['198.51.100.0/24']},{name:'Block',action:'block',processes:[],domains:['example.com'],prefixes:[]}];
+    rules[0].excludedDomains=['starts:ads.'];
     rules[1].disabled=true;
     await app.Validate(rules);
     await app.Save(rules);
     const snapshot=await app.Load();
+    if(snapshot.Rules[0].excludedDomains[0]!=='starts:ads.')throw Error('domain exclusion lost');
     if(snapshot.Rules[0].disabled||!snapshot.Rules[1].disabled)throw Error('disabled rule lost');
     snapshot.Rules[1].disabled=false;
     await app.Save(snapshot.Rules);

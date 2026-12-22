@@ -1,9 +1,53 @@
 package policy
 
-import "regexp"
+import (
+	"regexp"
+	"strings"
+)
+
+// Only validated literals enter this internal Xray extension. Its delimiter
+// cannot occur in a domain, and an unpatched engine rejects the expression.
+const exceptSeparator = "(?zakopw-except)"
+
+func domainAlternatives(raw []string) string {
+	parts := make([]string, 0, len(raw))
+	for _, s := range raw {
+		x, _ := parseExpression(s) // validated by compileOrdered
+		pattern := regexp.QuoteMeta(x.value)
+		switch x.kind {
+		case "equal":
+			pattern = "^" + pattern + "$"
+		case "domain":
+			pattern = "(^|[.])" + pattern + "$"
+		case "sub":
+			pattern = "^.+[.]" + pattern + "$"
+		case "starts":
+			pattern = "^" + pattern
+		case "ends":
+			pattern += "$"
+		}
+		parts = append(parts, pattern)
+	}
+	return strings.Join(parts, "|")
+}
+
+func (r Rule) xrayDomains() []string {
+	if len(r.ExcludedDomains) != 0 {
+		return []string{"regexp:" + domainAlternatives(r.Domains) + exceptSeparator + domainAlternatives(r.ExcludedDomains)}
+	}
+	var domains Plan
+	for _, raw := range r.Domains {
+		x, _ := parseExpression(raw)
+		domains.addDomain(x)
+	}
+	return domains.XrayDomains()
+}
 
 // Use the same parsed expressions for FakeDNS selection and routing.
 func (p Plan) XrayDomains() []string {
+	if p.filteredDNS != nil {
+		return p.filteredDNS
+	}
 	var names []string
 	for _, s := range p.Exact {
 		names = append(names, "full:"+s)
@@ -42,12 +86,7 @@ func (p Plan) XrayRules() (rows []Object, resolve, bypass bool) {
 			}
 		}
 		emit("process", r.Processes)
-		var domains Plan
-		for _, raw := range r.Domains {
-			x, _ := parseExpression(raw) // validated by compileOrdered
-			domains.addDomain(x)
-		}
-		emit("domain", domains.XrayDomains())
+		emit("domain", r.xrayDomains())
 		emit("ip", r.Prefixes)
 		if len(r.Prefixes) > 0 && !resolve {
 			for _, later := range p.Rules[i+1:] {

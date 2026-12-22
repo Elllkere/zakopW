@@ -25,7 +25,7 @@ import (
 )
 
 // build.ps1 supplies the same version to the PE manifest, Go and WiX.
-var appVersion = "1.0.3"
+var appVersion = "1.0.4"
 
 const githubRepo = "Elllkere/zakopW"
 const latestURL = "https://api.github.com/repos/" + githubRepo + "/releases/latest"
@@ -333,7 +333,7 @@ func finishDesktopUpdate(a *App) bool {
 }
 
 // Bump when Network requires a new package even on the same pipe.
-const minimumNetwork = "1.0.2"
+const minimumNetwork = "1.0.4"
 
 func serviceCompatibility(version string) string {
 	v, ok := versionNumber(version)

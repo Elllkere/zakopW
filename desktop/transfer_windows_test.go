@@ -18,7 +18,7 @@ func TestSettingsRoundTrip(t *testing.T) {
 	}
 	original, _ := app.Load()
 	dns := policy.DNSSettings{Protocol: "https", Route: "proxy", Provider: "custom:Home", Custom: []policy.DNSProvider{{Name: "Home", Protocol: "https", Address: "https://dns.example.test/personal-route"}}}
-	rules := Rules{{Name: "Proxy", Action: "proxy", Domains: []string{"discord"}}, {Name: "Direct", Action: "direct", Processes: []string{"test.exe"}, Disabled: true}}
+	rules := Rules{{Name: "Proxy", Action: "proxy", Domains: []string{"discord"}, ExcludedDomains: []string{"starts:cdn."}}, {Name: "Direct", Action: "direct", Processes: []string{"test.exe"}, Disabled: true}}
 	if e := app.storeProfile(routing{Mode: "global", DNS: dns}, rules); e != nil {
 		t.Fatal(e)
 	}
@@ -53,7 +53,7 @@ func TestSettingsRoundTrip(t *testing.T) {
 	if e != nil || !view.DNS.Equal(dns) || view.Mode != "global" || len(view.Rules) != 2 || view.Rules[0].Name != "Proxy" || view.Rules[1].Name != "Direct" || view.Entries[0].ID != original.Entries[0].ID || !view.Entries[0].Selected {
 		t.Fatal("bad restore", e)
 	}
-	if view.Rules[0].Disabled || !view.Rules[1].Disabled {
+	if view.Rules[0].Disabled || !view.Rules[1].Disabled || len(view.Rules[0].ExcludedDomains) != 1 || view.Rules[0].ExcludedDomains[0] != "starts:cdn." {
 		t.Fatal("rule state lost on import")
 	}
 	full, e := app.settingsFile("en", false, true)

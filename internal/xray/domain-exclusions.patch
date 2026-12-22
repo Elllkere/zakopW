@@ -1,0 +1,37 @@
+diff --git a/common/geodata/strmatcher/matchers.go b/common/geodata/strmatcher/matchers.go
+--- a/common/geodata/strmatcher/matchers.go
++++ b/common/geodata/strmatcher/matchers.go
+@@ -78,2 +78,3 @@
+ type RegexMatcher struct {
++	except   *regexp.Regexp
+ 	pattern  *regexp.Regexp
+@@ -85,2 +86,10 @@
++// Internal delimiter, deliberately invalid in ordinary RE2 patterns.
++// DNS and routing must both evaluate the difference as one matcher.
++const zakopExcept = "(?zakopw-except)"
++
+ func newRegexMatcher(pattern string) (Matcher, error) {
++	pattern, except, filtered := strings.Cut(pattern, zakopExcept)
++	if filtered && (pattern == "" || except == "") {
++		return nil, errors.New("empty domain filter")
++	}
+ 	regex, err := regexp.Compile(pattern)
+@@ -90,2 +99,8 @@
+ 	m := &RegexMatcher{pattern: regex}
++	if filtered {
++		m.except, err = regexp.Compile(except)
++		if err != nil {
++			return nil, err
++		}
++	}
+ 	if re, err := syntax.Parse(pattern, syntax.Perl); err == nil { // same flags as regexp.Compile
+@@ -353,2 +368,5 @@
+ func (m *RegexMatcher) Pattern() string {
++	if m.except != nil {
++		return m.pattern.String() + zakopExcept + m.except.String()
++	}
+ 	return m.pattern.String()
+@@ -370,2 +388,2 @@
+-	return m.pattern.MatchString(s)
++	return m.pattern.MatchString(s) && (m.except == nil || !m.except.MatchString(s))
+ }

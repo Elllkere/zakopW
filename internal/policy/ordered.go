@@ -9,12 +9,13 @@ import (
 
 // Rule is one ordered alternative. Its conditions are independent (OR).
 type Rule struct {
-	Name      string   `json:"name"`
-	Action    string   `json:"action"`
-	Disabled  bool     `json:"disabled,omitempty"`
-	Processes []string `json:"processes"`
-	Domains   []string `json:"domains"`
-	Prefixes  []string `json:"prefixes"`
+	Name            string   `json:"name"`
+	Action          string   `json:"action"`
+	Disabled        bool     `json:"disabled,omitempty"`
+	Processes       []string `json:"processes"`
+	Domains         []string `json:"domains"`
+	ExcludedDomains []string `json:"excludedDomains,omitempty"`
+	Prefixes        []string `json:"prefixes"`
 }
 
 // ActiveRules keeps the order and returns an explicit empty list when all
@@ -43,6 +44,7 @@ func compileOrdered(c Config) (Plan, error) {
 	domains := map[expression]bool{}
 	var selected []string
 	var parsed []expression
+	var filtered bool
 	var bypass Prefixes
 	lastCapture := -1
 	for i, r := range rules {
@@ -57,11 +59,19 @@ func compileOrdered(c Config) (Plan, error) {
 		if r.Action != "proxy" && r.Action != "direct" && r.Action != "block" {
 			return bad("Выберите действие.")
 		}
+		if len(r.ExcludedDomains) > 0 && len(r.Domains) == 0 {
+			return bad("Для исключений заполните поле «Домены».")
+		}
 		if len(r.Processes)+len(r.Domains)+len(r.Prefixes) == 0 {
 			return bad("Добавьте хотя бы одно условие.")
 		}
 		if len(r.Name) > 512 {
 			return bad("Слишком длинное название.")
+		}
+		for _, raw := range r.ExcludedDomains {
+			if _, err := parseExpression(raw); err != nil {
+				return bad("Исключения. " + err.Error())
+			}
 		}
 		if r.Disabled {
 			continue
@@ -93,6 +103,9 @@ func compileOrdered(c Config) (Plan, error) {
 					c.Processes = append(c.Processes, s)
 				}
 			}
+		}
+		if i <= lastCapture && len(r.ExcludedDomains) != 0 {
+			filtered = true
 		}
 		for _, s := range r.Domains {
 			x, e := parseExpression(s)
@@ -140,6 +153,13 @@ func compileOrdered(c Config) (Plan, error) {
 	p.Domains = selected
 	for _, x := range parsed {
 		p.addDomain(x)
+	}
+	if filtered {
+		// NRPT still uses the positive union above. FakeDNS must keep each
+		// rule's exceptions paired with its own positives, even on overlap.
+		for _, r := range ActiveRules(rules[:lastCapture+1]) {
+			p.filteredDNS = append(p.filteredDNS, r.xrayDomains()...)
+		}
 	}
 	if len(selected) > 0 {
 		p.Routes = Compact(append(p.Routes, netip.MustParsePrefix(p.FakeRange4()), netip.MustParsePrefix(Fake6)))

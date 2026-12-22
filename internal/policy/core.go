@@ -28,8 +28,16 @@ func (p Plan) DNSNamespaces() []string {
 
 type Object = map[string]any
 
+func (p Plan) SameDomains(other Plan) bool {
+	return slices.Equal(p.Domains, other.Domains) && slices.Equal(p.filteredDNS, other.filteredDNS)
+}
+
 func (p Plan) DomainMarker() string {
-	hash := sha256.Sum256([]byte(strings.Join(p.Domains, "\n")))
+	names := p.Domains
+	if p.filteredDNS != nil {
+		names = p.filteredDNS
+	}
+	hash := sha256.Sum256([]byte(strings.Join(names, "\n")))
 	return fmt.Sprintf("zw-%x.invalid", hash[:12])
 }
 

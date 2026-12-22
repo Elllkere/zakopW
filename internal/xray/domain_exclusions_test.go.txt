@@ -1,0 +1,29 @@
+package geodata
+
+import (
+	"slices"
+	"testing"
+)
+
+func TestZakopWDomainExclusions(t *testing.T) {
+	rules, err := ParseDomainRules([]string{
+		"regexp:(^|[.])example[.]org$(?zakopw-except)^ads[.]|^cdn[.]",
+		"full:cdn.example.org",
+	}, Domain_Full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := DomainReg.BuildDomainMatcher(rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// DNS needs matching indices, routing uses MatchAny.
+	for name, want := range map[string][]uint32{
+		"example.org": {0}, "news.example.org": {0},
+		"ads.example.org": nil, "cdn.example.org": {1}, "notexample.org": nil,
+	} {
+		if !slices.Equal(m.Match(name), want) || m.MatchAny(name) != (len(want) != 0) {
+			t.Errorf("unexpected match for %s", name)
+		}
+	}
+}

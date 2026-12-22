@@ -27,7 +27,7 @@ func appMatch(p policy.Plan, path string) bool {
 }
 func planRetirement(old, next policy.Plan, paths []string, eps []endpoint) []int {
 	var result []int
-	domainsChanged := !slices.Equal(old.Domains, next.Domains)
+	domainsChanged := !old.SameDomains(next)
 	fake4, fake6 := netip.MustParsePrefix(old.FakeRange4()), netip.MustParsePrefix(policy.Fake6)
 	for _, ep := range eps {
 		peer := netip.AddrPortFrom(ep.addr, ep.peer)

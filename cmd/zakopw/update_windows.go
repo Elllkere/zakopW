@@ -15,7 +15,7 @@ import (
 func applyRules(ctx context.Context, dns *dnsLease, old, next policy.Plan, c *routes.Controller, table routes.Table, wfp *wfpLease) (rejected, fatal error) {
 	paths := !slices.Equal(old.Routes, next.Routes)
 	apps := !slices.Equal(old.Apps(), next.Apps())
-	domains := !slices.Equal(old.Domains, next.Domains)
+	domains := !old.SameDomains(next)
 	if domains {
 		// Only the isolated NRPT fixture preloads a finite list of DNS sets.
 		// The desktop always swaps the session and never enters this path.

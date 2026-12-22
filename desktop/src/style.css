@@ -305,7 +305,8 @@ nav button:last-child {
   margin-top: auto;
 }
 nav button:hover,
-.icon:hover,
+.icon:where(:not(.window-control)):hover,
+.window-control.hovered,
 .summary button:hover,
 .secondary:hover {
   background: var(--hover);
@@ -378,7 +379,10 @@ header i {
   border-radius: 10px;
   flex-shrink: 0;
 }
-.quit:hover {
+.window-control:not(.hovered) {
+  transition: none;
+}
+.quit.hovered {
   background: #ff6173;
   color: #fff;
 }
@@ -1274,10 +1278,14 @@ textarea {
 }
 @media (max-height: 700px) {
   .editor form {
-    gap: 12px;
+    gap: 10px;
   }
   .editor {
     padding: 16px 21px;
+  }
+  .ruleField textarea {
+    min-height: 51px;
+    padding-block: 5px;
   }
 }
 @keyframes enter {

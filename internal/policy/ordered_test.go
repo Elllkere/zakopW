@@ -93,7 +93,7 @@ func TestOrderedLoopback(t *testing.T) {
 		t.Skip("requires Xray")
 	}
 	p, e := Compile(orderedConfig(
-		Rule{Action: "block", Domains: []string{"equal:bad.example.org", "*.sub.test", "goog", "starts:ads.", "ends:.tracker"}, Prefixes: []string{"203.0.113.3"}},
+		Rule{Action: "block", Domains: []string{"equal:bad.example.org", "*.sub.test", "goog", "starts:ads.", "ends:.tracker"}, ExcludedDomains: []string{"equal:ads.example.org", "starts:safe."}, Prefixes: []string{"203.0.113.3"}},
 		Rule{Action: "direct", Domains: []string{".example.org", "equal:sub.test"}, Prefixes: []string{"203.0.113.0/24"}},
 		Rule{Action: "proxy", Domains: []string{".test.example", "app.other.test"}, Prefixes: []string{"203.0.113.0/24", "198.51.100.0/24"}, Processes: []string{"Discord.exe"}},
 		Rule{Action: "block", Domains: []string{"notexample.org", "child.bad.example.org", "app.other.test", "abc.test.example"}},
@@ -155,6 +155,7 @@ func TestOrderedLoopback(t *testing.T) {
 	cases := []struct{ dest, want string }{
 		{"203.0.113.10", "direct"}, {"203.0.113.3", ""}, {"198.51.100.20", "proxy"},
 		{"example.org", "direct"}, {"child.bad.example.org", "direct"}, {"bad.example.org", ""}, {"notexample.org", ""},
+		{"ads.example.org", "direct"}, {"ads.other.example.org", ""}, {"safe.google.test", "direct"},
 		{"sub.test", "direct"}, {"x.sub.test", ""}, {"abc.test.example", "proxy"}, {"app.other.test", "proxy"},
 		{"198.51.101.1", "direct"}, {"abcgoogle.test", ""}, {"ads.site.test", ""}, {"x.metrics.tracker", ""}, {"notads.site.test", "direct"},
 	}

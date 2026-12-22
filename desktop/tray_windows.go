@@ -175,7 +175,7 @@ func (t *trayWindow) run(a *App, title string, ready chan<- bool) {
 		case msg == trayCallback && wp == 1:
 			switch lp {
 			case 0x202:
-				go a.show() // WM_LBUTTONUP
+				a.show() // WM_LBUTTONUP: request focus during the shell callback
 			case 0x205:
 				a.menu(hwnd) // WM_RBUTTONUP
 			}

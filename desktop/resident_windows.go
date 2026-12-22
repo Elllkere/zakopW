@@ -149,8 +149,12 @@ func (a *App) resumed() {
 }
 
 func (a *App) show() {
-	runtime.WindowUnminimise(a.ctx)
-	runtime.WindowShow(a.ctx)
+	if runtime.WindowIsMinimised(a.ctx) {
+		runtime.WindowUnminimise(a.ctx)
+	}
+	// On Windows Wails v2 Show raises the window synchronously and restores
+	// normal z-order. WindowShow queues activation and can leave it behind.
+	runtime.Show(a.ctx)
 }
 func (a *App) QuitApp() { go a.exit() }
 

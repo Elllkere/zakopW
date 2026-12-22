@@ -293,7 +293,7 @@ func watch(ctx context.Context, path string, p policy.Plan, table routes.Table, 
 					continue
 				}
 			}
-			domains := !slices.Equal(p.Domains, next.Domains)
+			domains := !p.SameDomains(next)
 			if p.WFP() != next.WFP() || next.FakeRange4() != p.FakeRange4() || next.Mode != p.Mode || next.Server != p.Server || next.Resolver != p.Resolver || !next.DNS.Equal(p.DNS) || (domains && dns == nil) {
 				fmt.Fprintln(os.Stderr, "incompatible profile, keeping previous policy")
 				continue
