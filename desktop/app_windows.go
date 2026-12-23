@@ -273,20 +273,34 @@ var unavailable = errors.New("Сетевой клиент недоступен. 
 var sourcePattern = regexp.MustCompile("^[a-zA-Z0-9_-]{1,64}$")
 
 func (a *App) Catalog(action, name, value string) error {
-	return a.catalog(action, name, value, false, 0, "")
+	return a.catalog(action, name, value, "", subscriptionOptions{})
 }
 
 func (a *App) ImportInto(name, raw, group string) error {
-	return a.catalog("import", name, raw, false, 0, group)
-}
-func (a *App) Subscription(name, address, original string, follow bool, hours int, group string) error {
-	if original != "" {
-		return a.catalog("schedule", original, name, follow, hours, group)
-	}
-	return a.catalog("subscribe", name, address, follow, hours, group)
+	return a.catalog("import", name, raw, group, subscriptionOptions{})
 }
 
-func (a *App) catalog(action, name, value string, follow bool, hours int, group string) error {
+type subscriptionOptions struct {
+	original string
+	follow   bool
+	hours    int
+}
+
+func (a *App) Subscription(name, address, original string, follow bool, hours int, group string) error {
+	action := "subscribe"
+	if original != "" {
+		action = "schedule"
+	}
+	return a.catalog(action, name, address, group, subscriptionOptions{original, follow, hours})
+}
+
+func (a *App) RevealSubscriptionURL(name string) (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return profiles.SubscriptionURL(desk.DB(a.root), name)
+}
+
+func (a *App) catalog(action, name, value, group string, sub subscriptionOptions) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	path := desk.DB(a.root)
@@ -322,7 +336,7 @@ func (a *App) catalog(action, name, value string, follow bool, hours int, group 
 			return a.switchLocked(name, nil)
 		}
 	}
-	if (action == "subscribe" && !profiles.ValidSubscriptionName(name)) || (action == "schedule" && !profiles.ValidSubscriptionName(value)) {
+	if (action == "subscribe" || action == "schedule") && !profiles.ValidSubscriptionName(name) {
 		return errors.New("Проверьте название подписки. Допустимо до 64 символов.")
 	}
 	if action == "refresh" && (a.manualRefresh || a.exiting.Load()) {
@@ -335,9 +349,9 @@ func (a *App) catalog(action, name, value string, follow bool, hours int, group 
 	case "import":
 		e = profiles.ImportInto(path, name, []byte(value), group)
 	case "subscribe":
-		e = profiles.SubscribeWithSchedule(ctx, path, name, strings.TrimSpace(value), follow, hours, group)
+		e = profiles.SubscribeWithSchedule(ctx, path, name, value, sub.follow, sub.hours, group)
 	case "schedule":
-		e = profiles.EditSubscription(path, name, value, follow, hours, group)
+		e = profiles.EditSubscription(path, sub.original, name, value, sub.follow, sub.hours, group)
 	case "refresh":
 		// The live session uses its own snapshot. Update only the catalog,
 		// allowing tray disconnects and recovery during the HTTPS request.
@@ -373,6 +387,9 @@ func (a *App) catalog(action, name, value string, follow bool, hours int, group 
 	}
 	if errors.Is(e, profiles.ErrSourceTaken) {
 		return errors.New("Это имя уже занято.")
+	}
+	if errors.Is(e, profiles.ErrSubscriptionURL) {
+		return errors.New("Укажите корректную HTTPS-ссылку на подписку.")
 	}
 	if errors.Is(e, profiles.ErrGroup) {
 		return errors.New("Проверьте название группы. Оно должно быть уникальным и не длиннее 64 символов.")

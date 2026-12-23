@@ -37,7 +37,7 @@ func TestRenameSubscription(t *testing.T) {
 	must(Move(path, items[1].ID, ""))
 	pending := prepareRefresh(t.Context(), path, "old", ts.Client(), time.Time{})
 	const name = "Мой сервер 1"
-	must(EditSubscription(path, "old", name, true, 6, group))
+	must(EditSubscription(path, "old", name, "", true, 6, group))
 	if pending() == nil {
 		t.Fatal("stale refresh overwrote renamed subscription")
 	}
@@ -55,16 +55,16 @@ func TestRenameSubscription(t *testing.T) {
 	}
 	verify(path, name)
 	for _, invalid := range []string{"", "@groups", "a\nb", strings.Repeat("x", 65)} {
-		if EditSubscription(path, name, invalid, false, 1, group) == nil {
+		if EditSubscription(path, name, invalid, "", false, 1, group) == nil {
 			t.Fatal("accepted invalid name")
 		}
 	}
-	if EditSubscription(path, name, "renamed", false, 1, "invalid-group") == nil {
+	if EditSubscription(path, name, "renamed", "https://example.org/new", false, 1, "invalid-group") == nil {
 		t.Fatal("invalid group")
 	}
 	verify(path, name)
 	must(Import(path, "Demo", []byte(a)))
-	if !errors.Is(EditSubscription(path, name, "DEMO", true, 1, group), ErrSourceTaken) {
+	if !errors.Is(EditSubscription(path, name, "DEMO", "", true, 1, group), ErrSourceTaken) {
 		t.Fatal("name collision")
 	}
 	must(Remove(path, "Demo"))
@@ -74,6 +74,57 @@ func TestRenameSubscription(t *testing.T) {
 	must(err)
 	if len(list) != 2 || list[0].Schedule.Hours != 6 || !list[0].Selected || !list[1].Moved {
 		t.Fatal("refresh after rename")
+	}
+}
+
+func TestEditSubscriptionURL(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "catalog.db")
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintln(w, a)
+		if r.URL.RequestURI() == "/new?key=demo" {
+			fmt.Fprintln(w, b)
+		}
+	}))
+	defer ts.Close()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	old, next := ts.URL+"/old", ts.URL+"/new?key=demo"
+	plan := Schedule{ServerHours: 12, Usage: Usage{HasUsed: true, Used: 123}}
+	must(replace(path, "sub", old, []byte(a), &subscriptionUpdate{schedule: plan}))
+	before, err := List(path)
+	must(err)
+	pending := prepareRefresh(t.Context(), path, "sub", ts.Client(), time.Time{})
+	if err := EditSubscription(path, "sub", "other", "http://example.org/private", true, 2, ""); !errors.Is(err, ErrSubscriptionURL) {
+		t.Fatal("invalid address accepted")
+	}
+	must(EditSubscription(path, "sub", "sub", old, false, 0, ""))
+	rows, err := List(path)
+	must(err)
+	if address, err := SubscriptionURL(path, "sub"); err != nil || address != old || rows[0].Schedule != before[0].Schedule {
+		t.Fatal("unchanged URL lost its metadata")
+	}
+	must(EditSubscription(path, "sub", "sub", " "+next+" ", true, 6, ""))
+	if pending() == nil {
+		t.Fatal("stale refresh overwrote the new URL")
+	}
+	rows, err = List(path)
+	must(err)
+	if len(rows) != 1 || !rows[0].Selected || rows[0].ID != before[0].ID || rows[0].Schedule != (Schedule{Follow: true, Hours: 6}) {
+		t.Fatal("changed selection or retained data from the old URL")
+	}
+	must(EditSubscription(path, "sub", "renamed", "", false, 6, ""))
+	if address, err := SubscriptionURL(path, "renamed"); err != nil || address != next {
+		t.Fatal("missing replacement URL after rename")
+	}
+	must(refresh(t.Context(), path, "renamed", ts.Client()))
+	rows, err = List(path)
+	must(err)
+	if len(rows) != 2 || !rows[0].Selected || rows[0].ID != before[0].ID {
+		t.Fatal("refresh did not use the replacement URL")
 	}
 }
 

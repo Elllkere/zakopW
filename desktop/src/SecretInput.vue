@@ -6,7 +6,7 @@ import { t } from './i18n'
 defineOptions({ inheritAttrs: false })
 const props = defineProps<{
   id: string
-  member: number
+  member?: number
   field: string
   saved?: boolean
   modelValue: string
@@ -29,7 +29,10 @@ async function toggle() {
   error.value = false
   if (props.saved && !props.modelValue) {
     try {
-      const value = await api!.RevealConnection(props.id, props.member, props.field)
+      const value =
+        props.field === 'SubscriptionURL'
+          ? await api!.RevealSubscriptionURL(props.id)
+          : await api!.RevealConnection(props.id, props.member ?? 0, props.field)
       if (ticket !== epoch) return
       stored.value = value
     } catch {

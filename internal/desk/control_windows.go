@@ -24,16 +24,15 @@ import (
 )
 
 func Root() (string, error) {
-	if layout.Portable {
-		exe, e := os.Executable()
-		if e != nil {
-			return "", e
-		}
-		return filepath.Join(filepath.Dir(exe), "data"), nil
-	}
 	dir, e := os.UserCacheDir()
 	if e != nil {
 		return "", e
+	}
+	if layout.Portable {
+		if !filepath.IsAbs(dir) {
+			return "", errors.New("LOCALAPPDATA must be an absolute path")
+		}
+		return filepath.Join(dir, "zakopW-Portable"), nil
 	}
 	if layout.XrayDesktop && !layout.Pilot {
 		return filepath.Join(dir, "zakopW-Xray-Lab"), nil

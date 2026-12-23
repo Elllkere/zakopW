@@ -21,6 +21,7 @@ import {
   Timer,
   Cable,
   Layers3,
+  Link,
   Split,
   ScrollText,
   Settings,
@@ -771,6 +772,7 @@ async function refreshSource(source?: string) {
 }
 const hours = ref<number | ''>('')
 const schedule = (source: string) => catalogRows.value.find((e) => e.Source === source)?.Schedule
+const savedSchedule = computed(() => (input.value.trim() ? undefined : schedule(originalSource.value)))
 function scheduleError(source: string) {
   switch (schedule(source)?.Failure) {
     case 'selection':
@@ -1910,7 +1912,7 @@ onUnmounted(() => {
               ></Transition></div></template
           ><template v-else
             ><div v-for="s in sources" :key="s" class="item subscription-row">
-              <span class="tile mint"><Layers3 :size="20" /></span>
+              <span class="tile mint"><Link :size="20" /></span>
               <div class="cut">
                 <b>{{ s }}</b
                 ><small
@@ -2290,7 +2292,20 @@ onUnmounted(() => {
           /></label>
           <small v-if="dialog === 'import'">{{ t.sourceHint }}</small>
         </template>
-        <template v-if="dialog === 'import' || dialog === 'subscribe'">
+        <template v-if="dialog === 'schedule'">
+          <label>
+            {{ t.subscriptionURL }}
+            <SecretInput
+              :id="originalSource"
+              field="SubscriptionURL"
+              saved
+              v-model="input"
+              data-subscription-url
+            />
+          </label>
+          <small>{{ t.subscriptionURLHint }}</small>
+        </template>
+        <template v-else-if="dialog === 'import' || dialog === 'subscribe'">
           <label
             >{{ dialog === 'import' ? t.links : t.subscriptionURL }}
             <textarea
@@ -2421,9 +2436,9 @@ onUnmounted(() => {
             ><input type="checkbox" v-model="follow" data-follow />{{ t.scheduleServer }}</label
           >
           <small v-if="follow">{{
-            schedule(originalSource)?.ServerHours
-              ? schedule(originalSource)?.ServerHours + ' ' + t.scheduleUnit
-              : schedule(originalSource)?.Updated
+            savedSchedule?.ServerHours
+              ? savedSchedule.ServerHours + ' ' + t.scheduleUnit
+              : savedSchedule?.Updated
                 ? t.scheduleMissing
                 : t.schedulePending
           }}</small>

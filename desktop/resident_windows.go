@@ -254,7 +254,7 @@ func (a *App) restoreStartupLocked() {
 
 func resident(opts *options.App, hidden bool) {
 	a := opts.Bind[0].(*App)
-	prefs := readPreferences()
+	prefs := a.Preferences()
 	a.hideOnClose.Store(prefs.CloseToTray)
 	opts.StartHidden = hidden
 	ready := opts.OnDomReady

@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"zakopw/internal/desk"
 	"zakopw/internal/layout"
 )
 
@@ -33,11 +32,11 @@ func launchCommand() (string, error) {
 	return `"` + path + `" --tray`, nil
 }
 
-func readPreferences() Preferences {
+func (a *App) Preferences() Preferences {
 	p := Preferences{CloseToTray: true}
 	if layout.Portable {
-		if root, e := desk.Root(); e == nil {
-			if data, e := os.ReadFile(filepath.Join(root, "preferences.json")); e == nil {
+		if a.root != "" {
+			if data, e := os.ReadFile(filepath.Join(a.root, "preferences.json")); e == nil {
 				_ = json.Unmarshal(data, &p)
 				p.AutoStart, p.LegacyConnect = false, false
 			}
@@ -85,8 +84,7 @@ func setLogin(enabled bool) error {
 	return nil
 }
 
-func (a *App) Preferences() Preferences { return readPreferences() }
-func (a *App) SetLanguage(lang string)  { a.english.Store(lang == "en") }
+func (a *App) SetLanguage(lang string) { a.english.Store(lang == "en") }
 func (a *App) SetPreference(name string, enabled bool) error {
 	switch name {
 	case "AutoStart":

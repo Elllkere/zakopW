@@ -13,6 +13,7 @@ import (
 )
 
 var (
+	ErrSubscriptionURL       = errors.New("invalid HTTPS subscription URL")
 	ErrSubscriptionRateLimit = errors.New("subscription HTTP status 429")
 	ErrSubscriptionFormat    = errors.New("invalid or unsupported subscription contents")
 	ErrSubscriptionTLS       = errors.New("subscription certificate verification failed")
@@ -37,7 +38,7 @@ func download(ctx context.Context, client *http.Client, address string, interval
 }
 func downloadAs(ctx context.Context, client *http.Client, address string, interval *int, usage *Usage, structured bool) ([]byte, error) {
 	if !ValidSubscriptionURL(address) {
-		return nil, errors.New("invalid HTTPS subscription URL")
+		return nil, ErrSubscriptionURL
 	}
 	req, e := http.NewRequestWithContext(ctx, "GET", address, nil)
 	if e != nil {

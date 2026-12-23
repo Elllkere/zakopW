@@ -617,13 +617,13 @@ const messages = {
     'Windows will install the network service and core in Program Files. Only Selective mode needs the WFP driver.',
   ],
   serviceDelete: [
-    'Служба и сетевые компоненты будут удалены. Подключения и настройки останутся в папке data.',
-    'The service and network components will be removed. Connections and settings stay in the data folder.',
+    'Служба и сетевые компоненты будут удалены. Подключения и настройки останутся в %LOCALAPPDATA%\\zakopW-Portable.',
+    'The service and network components will be removed. Connections and settings will stay in %LOCALAPPDATA%\\zakopW-Portable.',
   ],
   serviceBusy: ['Для удаления сначала отключитесь.', 'Disconnect before removing the service.'],
   storagePortable: [
-    'Данные в папке data рядом с приложением. Каталог подключений защищён Windows DPAPI для текущей учётной записи.',
-    'Data lives in the data folder beside the app. Windows DPAPI protects the connection catalog for this account.',
+    'Данные хранятся в %LOCALAPPDATA%\\zakopW-Portable. Каталог подключений защищён Windows DPAPI для текущей учётной записи.',
+    'Data is stored in %LOCALAPPDATA%\\zakopW-Portable. Windows DPAPI protects the connection catalog for this account.',
   ],
   labOnly: [
     'Сборка Lab для VM. Установить или удалить службу можно в Portable.',
@@ -648,6 +648,10 @@ const messages = {
   ],
   links: ['Ссылки на подключения или Base64', 'Connection links or Base64'],
   subscriptionURL: ['Ссылка на подписку', 'Subscription URL'],
+  subscriptionURLHint: [
+    'Оставьте поле пустым, чтобы сохранить ссылку. Новая ссылка будет использована при следующем обновлении.',
+    'Leave this field blank to keep the current URL. The next refresh will use the new URL.',
+  ],
   onePerLine: ['Одна ссылка на строку', 'One link per line'],
   hide: ['Скрыть', 'Hide'],
   show: ['Показать', 'Show'],
@@ -834,6 +838,7 @@ const errors = new Map<string, string>([
     'Use Latin letters, numbers, hyphens or underscores for the name.',
   ],
   ['Это имя уже занято.', 'This name is already in use.'],
+  ['Укажите корректную HTTPS-ссылку на подписку.', 'Enter a valid HTTPS subscription URL.'],
   ['Дождитесь завершения обновления.', 'Wait for the refresh to finish.'],
   [
     'Проверьте название подписки. Допустимо до 64 символов.',

@@ -166,6 +166,7 @@ type Desktop = {
   CancelChecks(): Promise<void>
   Paste(): Promise<{ Text: string; Subscription: boolean }>
   RevealConnection(id: string, member: number, field: string): Promise<string>
+  RevealSubscriptionURL(name: string): Promise<string>
   ConnectionIssue(edit: Parameters<Desktop['EditConnection']>[0]): Promise<string>
   ConnectionFields(id: string, member: number): Promise<ConnectionFields>
   EditConnection(edit: {

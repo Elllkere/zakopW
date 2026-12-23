@@ -69,18 +69,42 @@ func SetSubscription(path, name string, follow bool, hours int, group *string) e
 
 var ErrSourceTaken = errors.New("source name already in use")
 
-func EditSubscription(path, original, name string, follow bool, hours int, group string) error {
+func SubscriptionURL(path, name string) (string, error) {
+	c, err := read(path)
+	if err != nil {
+		return "", err
+	}
+	address := c.sources[name].URL
+	if address == "" {
+		return "", errMissing
+	}
+	return address, nil
+}
+
+func EditSubscription(path, original, name, address string, follow bool, hours int, group string) error {
 	if !ValidSubscriptionName(name) || hours < 0 || hours > 8760 {
 		return errors.New("invalid subscription settings")
 	}
-	return updateSubscription(path, original, name, nil, &group, func(s *Schedule) { s.Follow = follow; s.Hours = hours })
+	address = strings.TrimSpace(address)
+	if address != "" && !ValidSubscriptionURL(address) {
+		return ErrSubscriptionURL
+	}
+	return updateSubscription(path, original, name, nil, &group, func(src *source) {
+		if address != "" && address != src.URL {
+			// Keep the current servers until the new feed refreshes successfully.
+			src.URL = address
+			src.Schedule = Schedule{}
+		}
+		src.Schedule.Follow = follow
+		src.Schedule.Hours = hours
+	})
 }
 
 func changeSchedule(path, name string, expected []byte, group *string, edit func(*Schedule)) error {
-	return updateSubscription(path, name, name, expected, group, edit)
+	return updateSubscription(path, name, name, expected, group, func(src *source) { edit(&src.Schedule) })
 }
 
-func updateSubscription(path, original, name string, expected []byte, group *string, edit func(*Schedule)) error {
+func updateSubscription(path, original, name string, expected []byte, group *string, edit func(*source)) error {
 	return write(path, func(d db, c catalog) error {
 		src := c.sources[original]
 		if src.URL == "" {
@@ -111,7 +135,7 @@ func updateSubscription(path, original, name string, expected []byte, group *str
 				return err
 			}
 		}
-		edit(&src.Schedule)
+		edit(&src)
 		raw, e := json.Marshal(src)
 		if e != nil {
 			return e
