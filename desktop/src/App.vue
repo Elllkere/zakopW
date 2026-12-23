@@ -1015,10 +1015,33 @@ const actions = computed(
 )
 const fields = ref({ processes: '', domains: '', excludedDomains: '', prefixes: '' })
 const groups = computed(() => ruleFields.value.filter((field) => field.key !== 'excludedDomains'))
-function needsFullDNS(value: string) {
-  return value.length > 0 && !/^(?:equal:|full:|domain:|sub:|\*?\.)/i.test(value)
+type RuleField = keyof typeof fields.value
+function splitConditions(key: RuleField, value: string) {
+  if (key === 'processes') return value.split(/[\r\n;]+|(?<=\.exe),\s*/i)
+  if (key === 'prefixes') return value.split(/[\s,;]+/)
+  // Keep optional spaces after // with the following domain on the same line.
+  return value.match(/(?:\/\/[ \t]*)?[^\s,;]+/g) ?? []
 }
-const fullDNS = computed(() => fields.value.domains.split(/[\s,;]+/).some(needsFullDNS))
+function enabledDomain(value: string) {
+  return !value.trimStart().startsWith('//')
+}
+function conditions(r: Rule, key: RuleField) {
+  if (key === 'domains') return r.domains.filter(enabledDomain)
+  if (key === 'excludedDomains') {
+    if (!r.domains.some(enabledDomain)) return []
+    return r.excludedDomains?.filter(enabledDomain) ?? []
+  }
+  return r[key]
+}
+function conditionCount(r: Rule, key: RuleField) {
+  const total = r[key]?.length ?? 0
+  const count = conditions(r, key).length
+  return count === total ? count : `${count}/${total}`
+}
+function needsFullDNS(value: string) {
+  return enabledDomain(value) && !/^(?:equal:|full:|domain:|sub:|\*?\.)/i.test(value)
+}
+const fullDNS = computed(() => splitConditions('domains', fields.value.domains).some(needsFullDNS))
 const action = ref<Action>('proxy')
 const keys = new WeakMap<Rule, number>()
 let serial = 0
@@ -1062,7 +1085,7 @@ async function commitRule() {
   }
   for (const { key } of ruleFields.value) {
     const unique = new Set<string>()
-    const parts = fields.value[key].split(key === 'processes' ? /[\r\n;]+|(?<=\.exe),\s*/i : /[\s,;]+/)
+    const parts = splitConditions(key, fields.value[key])
     for (const raw of parts) {
       const text = raw.trim().replace(/^"(.+)"$/, '$1')
       const id = text.toLowerCase()
@@ -1072,7 +1095,7 @@ async function commitRule() {
       values.push(text)
     }
   }
-  if (r.excludedDomains?.length && !r.domains.length) {
+  if (r.excludedDomains?.some(enabledDomain) && !r.domains.length) {
     problem.value = t.value.needDomains
     return
   }
@@ -1534,7 +1557,7 @@ onUnmounted(() => {
             <button v-for="(g, i) in groups" :key="g.key" @click="go(3)">
               <span class="tile" :class="'g' + i"><component :is="g.icon" :size="19" /></span>{{ g.name
               }}<b class="push">{{
-                new Set(activeRules.flatMap((r) => r[g.key].map((x) => x.toLowerCase()))).size
+                new Set(activeRules.flatMap((r) => conditions(r, g.key).map((x) => x.toLowerCase()))).size
               }}</b>
             </button>
           </section>
@@ -1915,7 +1938,7 @@ onUnmounted(() => {
                 <span class="filters">
                   <template v-for="g in ruleFields" :key="g.key">
                     <small v-if="r[g.key]?.length" :data-tip="r[g.key]?.slice(0, 8).join(' · ')"
-                      ><component :is="g.icon" :size="14" />{{ g.name }} · {{ r[g.key]?.length }}</small
+                      ><component :is="g.icon" :size="14" />{{ g.name }} · {{ conditionCount(r, g.key) }}</small
                     >
                   </template>
                 </span>

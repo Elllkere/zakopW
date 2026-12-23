@@ -2,11 +2,53 @@ package policy
 
 import (
 	"encoding/json"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 )
+
+func TestPausedDomains(t *testing.T) {
+	stored := []Rule{
+		{Action: "block", Domains: []string{"//keyword:ads", ".example.org", "// equal:other.test"},
+			ExcludedDomains: []string{"//starts:shop.", "equal:mail.example.org"}},
+		{Action: "proxy", Processes: []string{"app.exe"}, Domains: []string{"//.app.test"},
+			ExcludedDomains: []string{"starts:cdn."}},
+		{Action: "direct", Domains: []string{"outside"}},
+		{Action: "proxy", Domains: []string{"//last"}},
+	}
+	want := []Rule{
+		{Action: "block", Domains: []string{".example.org"}, ExcludedDomains: []string{"equal:mail.example.org"}},
+		{Action: "proxy", Processes: []string{"app.exe"}},
+		stored[2],
+	}
+	before, _ := json.Marshal(stored)
+	p, err := Compile(orderedConfig(stored...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(ActiveRules(stored), want) || !reflect.DeepEqual(p.Rules, want) {
+		t.Fatal("paused entries reached the service or routing plan")
+	}
+	expected, err := Compile(orderedConfig(want...))
+	if err != nil || !p.SameDomains(expected) || !slices.Equal(p.DNSNamespaces(), expected.DNSNamespaces()) {
+		t.Fatal("paused entries changed DNS scope or filtering", err)
+	}
+	after, _ := json.Marshal(stored)
+	if string(before) != string(after) {
+		t.Fatal("compilation changed saved rules")
+	}
+	off, err := Compile(orderedConfig(stored[3]))
+	if err != nil || off.Rules == nil || len(off.Rules)+len(off.Routes)+len(off.DNSNamespaces()) != 0 {
+		t.Fatal("pausing the last domain should leave an empty policy", err)
+	}
+	stored[3].Domains[0] = "last"
+	on, err := Compile(orderedConfig(stored[3]))
+	if err != nil || !slices.Equal(on.Keywords, []string{"last"}) {
+		t.Fatal("domain did not reactivate", err)
+	}
+}
 
 func TestRuleDomainExclusions(t *testing.T) {
 	first := Rule{Action: "block", Domains: []string{"domain:example.org", "goog"},

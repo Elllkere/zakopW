@@ -3,7 +3,6 @@ package policy
 import (
 	"fmt"
 	"net/netip"
-
 	"strings"
 )
 
@@ -18,11 +17,34 @@ type Rule struct {
 	Prefixes        []string `json:"prefixes"`
 }
 
+func activeDomains(values []string) []string {
+	var active []string
+	for _, value := range values {
+		if !pausedDomain(value) {
+			active = append(active, value)
+		}
+	}
+	return active
+}
+
+// Keep the stored slices intact so editing and export retain paused entries.
+func (r Rule) effective() Rule {
+	hasDomains := len(r.Domains) > 0
+	r.Domains = activeDomains(r.Domains)
+	r.ExcludedDomains = activeDomains(r.ExcludedDomains)
+	if len(r.Domains) == 0 && hasDomains {
+		r.ExcludedDomains = nil
+		r.Disabled = r.Disabled || len(r.Processes)+len(r.Prefixes) == 0
+	}
+	return r
+}
+
 // ActiveRules keeps the order and returns an explicit empty list when all
 // rules are off. A nil list would select the legacy configuration format.
 func ActiveRules(rules []Rule) []Rule {
 	active := make([]Rule, 0, len(rules))
 	for _, r := range rules {
+		r = r.effective()
 		if !r.Disabled {
 			active = append(active, r)
 		}
@@ -46,15 +68,19 @@ func compileOrdered(c Config) (Plan, error) {
 	var parsed []expression
 	var filtered bool
 	var bypass Prefixes
+	effective := make([]Rule, len(rules))
 	lastCapture := -1
-	for i, r := range rules {
+	for i, original := range rules {
+		r := original.effective()
+		effective[i] = r
 		if !r.Disabled && r.Action != "direct" {
 			lastCapture = i
 		}
 	}
 	// The capture union is independent from the ordered core actions.
 	// Direct-only EXEs and IP ranges require no route or redirect of their own.
-	for i, r := range rules {
+	active := make([]Rule, 0, len(rules))
+	for i, r := range effective {
 		bad := func(reason string) (Plan, error) { return Plan{}, fmt.Errorf("Правило %d. %s", i+1, reason) }
 		if r.Action != "proxy" && r.Action != "direct" && r.Action != "block" {
 			return bad("Выберите действие.")
@@ -62,7 +88,7 @@ func compileOrdered(c Config) (Plan, error) {
 		if len(r.ExcludedDomains) > 0 && len(r.Domains) == 0 {
 			return bad("Для исключений заполните поле «Домены».")
 		}
-		if len(r.Processes)+len(r.Domains)+len(r.Prefixes) == 0 {
+		if len(r.Processes)+len(rules[i].Domains)+len(r.Prefixes) == 0 {
 			return bad("Добавьте хотя бы одно условие.")
 		}
 		if len(r.Name) > 512 {
@@ -76,6 +102,7 @@ func compileOrdered(c Config) (Plan, error) {
 		if r.Disabled {
 			continue
 		}
+		active = append(active, r)
 		for _, s := range r.Processes {
 			path := s
 			if bare(s) {
@@ -149,7 +176,7 @@ func compileOrdered(c Config) (Plan, error) {
 	if e != nil {
 		return Plan{}, e
 	}
-	p.Rules = ActiveRules(rules)
+	p.Rules = active
 	p.Domains = selected
 	for _, x := range parsed {
 		p.addDomain(x)
@@ -157,8 +184,10 @@ func compileOrdered(c Config) (Plan, error) {
 	if filtered {
 		// NRPT still uses the positive union above. FakeDNS must keep each
 		// rule's exceptions paired with its own positives, even on overlap.
-		for _, r := range ActiveRules(rules[:lastCapture+1]) {
-			p.filteredDNS = append(p.filteredDNS, r.xrayDomains()...)
+		for _, r := range effective[:lastCapture+1] {
+			if !r.Disabled {
+				p.filteredDNS = append(p.filteredDNS, r.xrayDomains()...)
+			}
 		}
 	}
 	if len(selected) > 0 {

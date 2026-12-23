@@ -248,13 +248,13 @@ const messages = {
   domains: ['Домены', 'Domains'],
   excludedDomains: ['Исключения', 'Exclusions'],
   excludedHint: [
-    'Те же префиксы. Исключения действуют только на домены этого правила.',
-    'Use the same prefixes. Exclusions only apply to domains in this rule.',
+    'Те же префиксы, включая //. Только для доменов этого правила.',
+    'Same prefixes, including //. Only applies to domains in this rule.',
   ],
   needDomains: ['Для исключений заполните поле «Домены».', 'Enter domains before adding exclusions.'],
   domainHint: [
-    'Без префикса — содержит. equal: точно · domain: с поддоменами · starts: начало · ends: конец.',
-    'Default is contains. equal: exact · domain: include subdomains · starts: prefix · ends: suffix.',
+    'Без префикса — содержит. equal: точно · domain: с поддоменами · starts: начало · ends: конец. // перед доменом отключает его.',
+    'Default is contains. equal: exact · domain: include subdomains · starts: prefix · ends: suffix. Add // before a domain to disable it.',
   ],
   networks: ['IP и подсети', 'IPs and subnets'],
   networkHint: ['IPv4, IPv6 или подсеть в формате CIDR.', 'IPv4, IPv6 or a subnet in CIDR notation.'],

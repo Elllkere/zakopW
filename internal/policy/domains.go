@@ -8,6 +8,10 @@ import (
 
 const DomainSyntax = "keyword-v1"
 
+func pausedDomain(value string) bool {
+	return strings.HasPrefix(strings.TrimSpace(value), "//")
+}
+
 // Files saved before keyword syntax treated bare hosts as exact names.
 // Do not silently broaden their DNS scope or route decisions.
 func (c *Config) UpgradeDomains() error {
@@ -26,7 +30,7 @@ func (c *Config) UpgradeDomains() error {
 func LegacyDomains(names []string) []string {
 	out := make([]string, len(names))
 	for i, s := range names {
-		if !strings.HasPrefix(s, ".") && !strings.HasPrefix(s, "*.") {
+		if !strings.HasPrefix(s, ".") && !strings.HasPrefix(s, "*.") && !pausedDomain(s) {
 			s = "equal:" + s
 		}
 		out[i] = s
