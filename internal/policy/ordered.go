@@ -3,6 +3,7 @@ package policy
 import (
 	"fmt"
 	"net/netip"
+	"regexp"
 	"strings"
 )
 
@@ -10,11 +11,27 @@ import (
 type Rule struct {
 	Name            string   `json:"name"`
 	Action          string   `json:"action"`
+	Connection      string   `json:"connection,omitempty"`
 	Disabled        bool     `json:"disabled,omitempty"`
 	Processes       []string `json:"processes"`
 	Domains         []string `json:"domains"`
 	ExcludedDomains []string `json:"excludedDomains,omitempty"`
 	Prefixes        []string `json:"prefixes"`
+}
+
+var connectionID = regexp.MustCompile("^[0-9a-f]{24}$")
+
+// ConnectionIDs returns each pinned catalog entry once, in first-use order.
+func ConnectionIDs(rules []Rule) []string {
+	var ids []string
+	seen := make(map[string]bool)
+	for _, r := range rules {
+		if r.Connection != "" && !seen[r.Connection] {
+			seen[r.Connection] = true
+			ids = append(ids, r.Connection)
+		}
+	}
+	return ids
 }
 
 func activeDomains(values []string) []string {
@@ -52,6 +69,22 @@ func ActiveRules(rules []Rule) []Rule {
 	return active
 }
 
+// RoutingRules projects stored rules onto the current session without
+// changing the bindings that will be restored in advanced mode.
+func RoutingRules(rules []Rule, advanced bool) []Rule {
+	active := ActiveRules(rules)
+	if !advanced {
+		clearConnections(active)
+	}
+	return active
+}
+
+func clearConnections(rules []Rule) {
+	for i := range rules {
+		rules[i].Connection = ""
+	}
+}
+
 func bare(s string) bool { return !strings.ContainsAny(s, "\\/:") }
 
 func compileOrdered(c Config) (Plan, error) {
@@ -84,6 +117,9 @@ func compileOrdered(c Config) (Plan, error) {
 		bad := func(reason string) (Plan, error) { return Plan{}, fmt.Errorf("Правило %d. %s", i+1, reason) }
 		if r.Action != "proxy" && r.Action != "direct" && r.Action != "block" {
 			return bad("Выберите действие.")
+		}
+		if r.Connection != "" && (r.Action != "proxy" || !connectionID.MatchString(r.Connection)) {
+			return bad("Проверьте подключение правила.")
 		}
 		if len(r.ExcludedDomains) > 0 && len(r.Domains) == 0 {
 			return bad("Для исключений заполните поле «Домены».")

@@ -7,6 +7,26 @@ import (
 	"testing"
 )
 
+func TestEditPinnedConnection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "edit.db")
+	if err := Import(path, "main", []byte(a+"\n"+b)); err != nil {
+		t.Fatal(err)
+	}
+	list, err := List(path)
+	if err != nil || len(list) != 2 || list[1].Selected {
+		t.Fatal("expected second profile")
+	}
+	edit := Edit{ID: list[1].ID, Label: list[1].Label, Host: "changed.example.org", Port: 1081}
+	reload, restore, err := EditRoutedConnection(path, edit, true)
+	if err != nil || !reload || restore == nil || restore() != nil {
+		t.Fatal("could not restore pinned connection", err)
+	}
+	rows, err := List(path)
+	if err != nil || rows[1].Host != list[1].Host || !rows[0].Selected {
+		t.Fatal("rollback changed the default or pinned profile")
+	}
+}
+
 func TestEditManual(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "edit.db")
 	if err := Import(path, "main", []byte(b+"\n"+a)); err != nil {

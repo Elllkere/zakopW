@@ -27,11 +27,20 @@ func appMatch(p policy.Plan, path string) bool {
 }
 func planRetirement(old, next policy.Plan, paths []string, eps []endpoint) []int {
 	var result []int
+	extraPeers := make(map[netip.AddrPort]bool)
+	for _, proxy := range old.RuleProxies {
+		extraPeers[proxy.Server] = true
+		if proxy.Balance != nil {
+			for _, ep := range proxy.Balance.Endpoints {
+				extraPeers[ep] = true
+			}
+		}
+	}
 	domainsChanged := !old.SameDomains(next)
 	fake4, fake6 := netip.MustParsePrefix(old.FakeRange4()), netip.MustParsePrefix(policy.Fake6)
 	for _, ep := range eps {
 		peer := netip.AddrPortFrom(ep.addr, ep.peer)
-		if slices.Contains(old.Downloads, peer) || old.Balance != nil && slices.Contains(old.Balance.Endpoints, peer) {
+		if extraPeers[peer] || slices.Contains(old.Downloads, peer) || old.Balance != nil && slices.Contains(old.Balance.Endpoints, peer) {
 			continue
 		}
 		if !ep.addr.IsGlobalUnicast() || ep.addr.Is4In6() || ep.addr == old.Server.Addr() && ep.peer == old.Server.Port() || ep.addr == old.Resolver && ep.peer == 53 {

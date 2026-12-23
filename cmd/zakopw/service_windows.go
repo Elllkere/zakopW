@@ -160,12 +160,12 @@ func servicePlanFor(ctx context.Context, a *desk.Activation, dns netip.Addr) (po
 	if !dns.IsValid() {
 		return policy.Plan{}, errors.New("active interface has no usable DNS server")
 	}
-	if !a.ValidMode() || !a.Server.ValidForService() {
+	if !a.ValidServers() {
 		return policy.Plan{}, errors.New("invalid service activation")
 	}
 	query, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	return compiledProfile(query, a.Server, func(ep netip.AddrPort, out policy.Object) (policy.Plan, error) {
+	compile := func(ep netip.AddrPort, out policy.Object) (policy.Plan, error) {
 		cfg := policy.Config{LAN: a.LAN, DNS: a.DNS, Mode: "selective", Resolver: dns, Server: ep, Rules: a.Rules, DomainSyntax: policy.DomainSyntax}
 		if a.Mode == "global" {
 			cfg.Mode, cfg.Rules = "global", nil
@@ -176,5 +176,20 @@ func servicePlanFor(ctx context.Context, a *desk.Activation, dns netip.Addr) (po
 		}
 		p.Proxy = out
 		return p, nil
-	})
+	}
+	plan, err := compiledProfile(query, a.Server, compile)
+	if err != nil {
+		return policy.Plan{}, err
+	}
+	for _, id := range policy.ConnectionIDs(plan.Rules) {
+		other, err := compiledProfile(query, a.Connections[id], compile)
+		if err != nil {
+			return policy.Plan{}, err
+		}
+		plan.RuleProxies = append(plan.RuleProxies, policy.RuleProxy{
+			Connection: id, Server: other.Server, Proxy: other.Proxy, Balance: other.Balance,
+		})
+		plan.Downloads = append(plan.Downloads, other.Downloads...)
+	}
+	return plan, nil
 }

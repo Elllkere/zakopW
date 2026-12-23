@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, nextTick, computed, type Component } from 'vue'
 import { Check, ChevronDown } from 'lucide-vue-next'
-type Option = { value: string | number; label: string; icon?: Component }
+type Option = { value: string | number; label: string; icon?: Component; flag?: string }
 const props = defineProps<{
   disabled?: boolean
   label: string
@@ -74,8 +74,9 @@ function selectOption(o: Option) {
       :aria-expanded="open"
       @click="open ? close() : show()"
     >
-      <component v-if="current.icon" :is="current.icon" :class="current.value" :size="17" />{{ current.label
-      }}<ChevronDown :size="15" class="push" />
+      <img v-if="current.flag" class="country-flag" alt="" :src="current.flag" />
+      <component v-else-if="current.icon" :is="current.icon" :class="current.value" :size="17" />
+      <span>{{ current.label }}</span><ChevronDown :size="15" class="push" />
     </button>
     <Transition name="pop"
       ><div v-if="open" role="listbox" :aria-label="label">
@@ -88,8 +89,9 @@ function selectOption(o: Option) {
           :aria-selected="o === current"
           @click="selectOption(o)"
         >
-          <component v-if="o.icon" :is="o.icon" :class="o.value" :size="17" />{{ o.label
-          }}<Check v-if="o === current" :size="15" class="push" />
+          <img v-if="o.flag" class="country-flag" alt="" :src="o.flag" />
+          <component v-else-if="o.icon" :is="o.icon" :class="o.value" :size="17" />
+          <span>{{ o.label }}</span><Check v-if="o === current" :size="15" class="push" />
         </button></div
     ></Transition>
   </div>

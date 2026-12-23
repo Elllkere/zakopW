@@ -28,11 +28,53 @@ const maxActivation = 2 << 20
 // The service never opens the user's database or accepts an executable,
 // a configuration filename, a raw xray object or a subscription URL.
 type Activation struct {
-	LAN    policy.LANProxy    `json:",omitzero"`
-	DNS    policy.DNSSettings `json:",omitzero"`
-	Mode   string             `json:",omitempty"`
-	Server profiles.Server
-	Rules  []policy.Rule
+	LAN         policy.LANProxy    `json:",omitzero"`
+	DNS         policy.DNSSettings `json:",omitzero"`
+	Mode        string             `json:",omitempty"`
+	Server      profiles.Server
+	Rules       []policy.Rule
+	Connections map[string]profiles.Server `json:",omitempty"`
+}
+
+func CatalogActivation(path, mode string, rules []policy.Rule, advanced bool) (*Activation, error) {
+	if mode == "global" {
+		rules = nil
+	}
+	active := policy.RoutingRules(rules, advanced)
+	main, servers, err := profiles.RoutingServers(path, policy.ConnectionIDs(active))
+	if err != nil {
+		return nil, err
+	}
+	for i := range active {
+		r := &active[i]
+		if r.Connection == "" {
+			continue
+		}
+		if r.Connection == main.ID {
+			r.Connection = ""
+		} else if _, ok := servers[r.Connection]; !ok {
+			// A stale binding must still win in its original position.
+			r.Action, r.Connection = "block", ""
+		}
+	}
+	main.Label, main.ID = "", ""
+	return &Activation{Mode: mode, Server: main, Rules: active, Connections: servers}, nil
+}
+
+func (a *Activation) ValidServers() bool {
+	if !a.ValidMode() || len(a.Rules) > 512 || !a.Server.ValidForService() {
+		return false
+	}
+	ids := policy.ConnectionIDs(policy.ActiveRules(a.Rules))
+	if len(ids) != len(a.Connections) {
+		return false
+	}
+	for _, id := range ids {
+		if !a.Connections[id].ValidForService() {
+			return false
+		}
+	}
+	return true
 }
 
 func servicePID() (uint32, error) {
@@ -115,7 +157,7 @@ func receiveActivation(r io.Reader) (*Activation, error) {
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
 	var a Activation
-	if d.Decode(&a) != nil || d.Decode(new(any)) != io.EOF || !a.ValidMode() || len(a.Rules) > 512 || !a.Server.ValidForService() {
+	if d.Decode(&a) != nil || d.Decode(new(any)) != io.EOF || !a.ValidServers() {
 		return nil, errors.New("invalid activation")
 	}
 	return &a, nil

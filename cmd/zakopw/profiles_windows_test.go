@@ -67,4 +67,29 @@ func TestClientProfiles(t *testing.T) {
 	if e != nil || string(raw) != rules {
 		t.Fatal("changed user rules")
 	}
+	cfgWithPin := policy.Config{
+		Mode: "selective", Resolver: netip.MustParseAddr("10.77.0.53"), DomainSyntax: policy.DomainSyntax,
+		Rules: []policy.Rule{{Action: "proxy", Connection: list[0].ID, Domains: []string{"example"}}},
+	}
+	raw, err = json.Marshal(cfgWithPin)
+	if err != nil || os.WriteFile(file, raw, 0600) != nil {
+		t.Fatal("rule fixture")
+	}
+	main, err := clientPlan(ctx, file, db)
+	if err != nil || len(main.RuleProxies) != 0 || len(main.Rules) != 1 || main.Rules[0].Connection != "" || main.Server == p.Server {
+		t.Fatal("advanced mode off must use only main", err)
+	}
+	cfgWithPin.AdvancedMode = true
+	raw, err = json.Marshal(cfgWithPin)
+	if err != nil || os.WriteFile(file, raw, 0600) != nil {
+		t.Fatal("advanced rule fixture")
+	}
+	pinned, err := clientPlan(ctx, file, db)
+	if err != nil || len(pinned.RuleProxies) != 1 || pinned.RuleProxies[0].Server != p.Server || pinned.Server == p.Server {
+		t.Fatal("missing separate catalog connection", err)
+	}
+	b, _ = json.Marshal(pinned)
+	if strings.Contains(string(b), "not-public") {
+		t.Fatal("pinned credentials escaped the session")
+	}
 }

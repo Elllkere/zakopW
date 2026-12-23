@@ -5,11 +5,68 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"net/url"
+	"path/filepath"
 	"testing"
 
 	"zakopw/internal/policy"
 	"zakopw/internal/profiles"
 )
+
+func TestCatalogRuleConnections(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "catalog.db")
+	if err := profiles.Import(path, "main", []byte("socks5://203.0.113.8:1080#first")); err != nil {
+		t.Fatal(err)
+	}
+	if err := profiles.Import(path, "other", []byte("socks5://203.0.113.9:1080#second")); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := profiles.List(path)
+	if err != nil || len(entries) != 2 || !entries[0].Selected {
+		t.Fatal("fixture", err)
+	}
+	id := entries[1].ID
+	rules := []policy.Rule{
+		{Action: "proxy", Domains: []string{"example"}, Connection: id},
+		{Action: "proxy", Domains: []string{"//paused"}, Connection: id},
+		{Action: "proxy", Domains: []string{"default"}},
+	}
+	check := func(mode string, advanced bool) *Activation {
+		t.Helper()
+		a, err := CatalogActivation(path, mode, rules, advanced)
+		if err != nil || !a.ValidServers() || rules[0].Connection != id || rules[0].Action != "proxy" {
+			t.Fatal("invalid activation or changed stored binding", err)
+		}
+		return a
+	}
+	checkMain := func() {
+		t.Helper()
+		main := check("selective", false)
+		if len(main.Connections) != 0 || len(main.Rules) != 2 || main.Rules[0].Connection != "" || main.Rules[0].Action != "proxy" {
+			t.Fatal("inactive binding affected main routing")
+		}
+	}
+	checkMain()
+	a := check("selective", true)
+	if len(a.Rules) != 2 || len(a.Connections) != 1 || a.Connections[id].Host != entries[1].Host || a.Server.Host != entries[0].Host {
+		t.Fatal("wrong rule snapshot")
+	}
+	if g := check("global", true); len(g.Rules)+len(g.Connections) != 0 {
+		t.Fatal("rule profiles reached global mode")
+	}
+	if err := profiles.Select(path, id); err != nil {
+		t.Fatal(err)
+	}
+	if same := check("selective", true); len(same.Connections) != 0 || same.Rules[0].Connection != "" {
+		t.Fatal("duplicated main outbound")
+	}
+	if profiles.Select(path, entries[0].ID) != nil || profiles.Remove(path, "other") != nil {
+		t.Fatal("remove")
+	}
+	checkMain()
+	if missing := check("selective", true); missing.Rules[0].Action != "block" || missing.Rules[1].Action != "proxy" {
+		t.Fatal("missing connection fell back to the default")
+	}
+}
 
 // Exercise the real frame codecs in memory, without a pipe or a service.
 func TestLargeBalancerFrame(t *testing.T) {

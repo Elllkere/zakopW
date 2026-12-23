@@ -22,23 +22,32 @@ func profilePlan(ctx context.Context, rules, catalog string, resolver netip.Addr
 	if catalog == "" {
 		return policy.Read(rules)
 	}
+	cfg, err := desk.ReadRouting(rules)
+	if err != nil {
+		return policy.Plan{}, err
+	}
+	if cfg.AdvancedMode && len(policy.ConnectionIDs(cfg.Rules)) > 0 {
+		if err := cfg.UpgradeDomains(); err != nil {
+			return policy.Plan{}, err
+		}
+		a, err := desk.CatalogActivation(catalog, cfg.Mode, cfg.Rules, cfg.AdvancedMode)
+		if err != nil {
+			return policy.Plan{}, err
+		}
+		if !resolver.IsValid() {
+			resolver = cfg.Resolver
+		}
+		a.LAN, a.DNS = cfg.LAN.Active(), cfg.DNS.Active()
+		return servicePlanFor(ctx, a, resolver)
+	}
 	server, err := profiles.Active(catalog)
 	if err != nil {
 		return policy.Plan{}, err
 	}
 	query, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	if resolver.IsValid() {
-		cfg, err := desk.ReadRouting(rules)
-		if err != nil {
-			return policy.Plan{}, err
-		}
-		return compiledProfile(query, server, func(ep netip.AddrPort, out policy.Object) (policy.Plan, error) {
-			return cfg.CompileFor(ep, out, resolver)
-		})
-	}
 	return compiledProfile(query, server, func(ep netip.AddrPort, out policy.Object) (policy.Plan, error) {
-		return policy.ReadWithResolver(rules, ep, out, resolver)
+		return cfg.CompileFor(ep, out, resolver)
 	})
 }
 

@@ -44,11 +44,13 @@ type App struct {
 }
 type Rules []policy.Rule
 type routing struct {
-	LAN  policy.LANProxy    `json:"lan,omitzero"`
-	Mode string             `json:"mode"`
-	DNS  policy.DNSSettings `json:"dns,omitzero"`
+	AdvancedMode bool               `json:"advanced_mode,omitempty"`
+	LAN          policy.LANProxy    `json:"lan,omitzero"`
+	Mode         string             `json:"mode"`
+	DNS          policy.DNSSettings `json:"dns,omitzero"`
 }
 type Snapshot struct {
+	AdvancedMode   bool
 	LAN            policy.LANProxy
 	Version        string
 	UpgradePending bool
@@ -95,6 +97,7 @@ func (a *App) readRules(opts *routing) (Rules, error) {
 		return nil, invalidMode
 	}
 	if opts != nil {
+		opts.AdvancedMode = cfg.AdvancedMode
 		opts.LAN = cfg.LAN
 		opts.DNS = cfg.DNS
 		if cfg.Mode != "" {
@@ -141,6 +144,7 @@ func (a *App) Load() (Snapshot, error) {
 		return s, e
 	}
 	s.Mode, s.DNS, s.LAN = opts.Mode, opts.DNS, opts.LAN
+	s.AdvancedMode = opts.AdvancedMode
 	if s.Entries, s.Groups, e = a.catalogView(); e != nil {
 		return s, e
 	}
@@ -171,26 +175,26 @@ func (a *App) Status() string {
 	}
 	return state
 }
-func (a *App) apply(action string) (string, error) {
+func (a *App) apply(action string, removing map[string]bool) (string, error) {
 	var mode string
 	state, err := desk.Apply(action, func() (*desk.Activation, error) {
-		s, e := profiles.Active(desk.DB(a.root))
-		if e != nil {
-			return nil, e
-		}
 		var opts routing
 		r, e := a.readRules(&opts)
 		if e != nil {
 			return nil, e
 		}
 		mode = opts.Mode
-		s.Label, s.ID = "", ""
-		if opts.Mode == "global" {
-			r = Rules{}
-		} else {
-			r = policy.ActiveRules(r)
+		for i := range r {
+			if opts.AdvancedMode && removing[r[i].Connection] {
+				r[i].Action, r[i].Connection = "block", ""
+			}
 		}
-		return &desk.Activation{Mode: opts.Mode, LAN: opts.LAN.Active(), DNS: opts.DNS.Active(), Server: s, Rules: r}, nil
+		activation, err := desk.CatalogActivation(desk.DB(a.root), mode, r, opts.AdvancedMode)
+		if err != nil {
+			return nil, err
+		}
+		activation.LAN, activation.DNS = opts.LAN.Active(), opts.DNS.Active()
+		return activation, nil
 	})
 	if err == nil {
 		a.tray.update(state, mode)
@@ -228,6 +232,10 @@ func (a *App) Control(action string) error {
 	return errors.Join(err, saveError)
 }
 func (a *App) controlLocked(action string) error {
+	return a.controlWithoutLocked(action, nil)
+}
+
+func (a *App) controlWithoutLocked(action string, removing map[string]bool) error {
 	if action != "connect" && action != "disconnect" && action != "reload" {
 		return errors.New("Неизвестная команда.")
 	}
@@ -241,7 +249,7 @@ func (a *App) controlLocked(action string) error {
 			}
 		}
 	}
-	state, e := a.apply(action)
+	state, e := a.apply(action, removing)
 	if state == desk.Offline {
 		return unavailable
 	}
@@ -311,7 +319,7 @@ func (a *App) catalog(action, name, value string, follow bool, hours int, group 
 					return nil
 				}
 			}
-			return a.switchLocked(name)
+			return a.switchLocked(name, nil)
 		}
 	}
 	if (action == "subscribe" && !profiles.ValidSubscriptionName(name)) || (action == "schedule" && !profiles.ValidSubscriptionName(value)) {
@@ -492,6 +500,9 @@ func (a *App) Traffic() (desk.Rate, error) { return desk.Traffic() }
 func (a *App) SetMode(mode string) error {
 	return a.changeRouting(func(opts *routing) { opts.Mode = mode })
 }
+func (a *App) SetAdvancedMode(enabled bool) error {
+	return a.changeRouting(func(opts *routing) { opts.AdvancedMode = enabled })
+}
 func (a *App) ValidateDNS(settings policy.DNSSettings) error { return settings.Validate() }
 func (a *App) SetDNS(settings policy.DNSSettings) error {
 	return a.changeRouting(func(opts *routing) { opts.DNS = settings })
@@ -518,10 +529,12 @@ func (a *App) changeRouting(edit func(*routing)) error {
 
 // Called under a.mu. Imports and live changes share the same restart and rollback.
 func (a *App) commitRouting(previous routing, old Rules, opts routing, r Rules, rulesChanged bool) error {
-	if !rulesChanged && opts.Mode == previous.Mode && opts.DNS.Equal(previous.DNS) && opts.LAN == previous.LAN {
+	bindingsChanged := opts.AdvancedMode != previous.AdvancedMode
+	if !rulesChanged && !bindingsChanged && opts.Mode == previous.Mode && opts.DNS.Equal(previous.DNS) && opts.LAN == previous.LAN {
 		return nil
 	}
-	activeChanged := rulesChanged && opts.Mode == "selective" && !reflect.DeepEqual(policy.ActiveRules(old), policy.ActiveRules(r))
+	activeChanged := (rulesChanged || bindingsChanged) && opts.Mode == "selective" &&
+		!reflect.DeepEqual(policy.RoutingRules(old, previous.AdvancedMode), policy.RoutingRules(r, opts.AdvancedMode))
 	restart := activeChanged || opts.Mode != previous.Mode ||
 		!opts.DNS.Active().Equal(previous.DNS.Active()) || opts.LAN.Active() != previous.LAN.Active()
 	connected := restart && a.Status() == "connected"

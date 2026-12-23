@@ -5,7 +5,7 @@ diff --git a/app/dispatcher/default.go b/app/dispatcher/default.go
  	}
  
 -	handler.Dispatch(ctx, link)
-+	if trialMeter != nil && inTag == "capture" && handler.Tag() == "upstream" {
++	if trialMeter != nil && inTag == "capture" && proxyOutbound(handler.Tag()) {
 +		if in := session.InboundFromContext(ctx); in != nil && in.Name == "tun" {
 +			if f := meterLink(trialMeter, link, in.Source, destination); f != nil {
 +				defer f.Close()

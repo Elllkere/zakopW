@@ -1112,6 +1112,35 @@ textarea {
 .ruleTop .choice {
   margin-top: 7px;
 }
+.ruleTop.with-connection {
+  grid-template-columns: minmax(0, 1fr) 165px minmax(0, 1.15fr);
+  gap: 12px;
+}
+.rule-connection [role='listbox'] {
+  width: min(440px, 72vw);
+  max-height: min(320px, 45vh);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.rule-connection [role='option'] {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.rule-connection .trigger span {
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rule-target {
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--blue);
+  font-size: 12px;
+}
 .ruleTop input {
   height: 45px;
 }
@@ -1555,6 +1584,20 @@ aside,
   width: 36px;
   height: 27px;
   border-radius: 6px;
+}
+.choice .country-flag {
+  width: 24px;
+  height: 18px;
+  border-radius: 4px;
+}
+.rule-connection button > svg:first-child {
+  width: 24px;
+  color: var(--sub);
+}
+.rule-target .country-flag {
+  width: 16px;
+  height: 12px;
+  border-radius: 3px;
 }
 .connectionsBar .search {
   flex: 1;

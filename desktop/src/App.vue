@@ -12,6 +12,7 @@ import {
   FileUp,
   LogOut,
   SlidersHorizontal,
+  SlidersVertical,
   LayoutGrid,
   ArrowDownWideNarrow,
   SquareStop,
@@ -132,6 +133,7 @@ const ruleFields = computed(
 )
 const page = ref(0),
   dark = ref(localStorage.getItem('theme') === 'dark')
+const advancedMode = ref(false)
 const prefs = ref<Preferences>()
 const service = ref<ServiceState>('')
 const edition = ref('')
@@ -520,11 +522,54 @@ function protocol(entry: Endpoint & { Endpoints?: Endpoint[]; FinalMask?: boolea
 function title(entry: Entry) {
   return labelsByID.value.get(entry.ID) ?? entry.Source
 }
+const selectiveTargets = computed(() => {
+  const ids = new Set<string>()
+  if (!globalMode.value) {
+    for (const r of activeRules.value) {
+      if (r.connection && (r.processes.length || r.prefixes.length || r.domains.some(enabledDomain))) {
+        ids.add(r.connection)
+      }
+    }
+  }
+  return ids
+})
+function usesRuleConnection(id: string) {
+  return advancedMode.value && selectiveTargets.value.has(id)
+}
+const ruleConnection = ref('')
+const showRuleConnection = computed(() => advancedMode.value && action.value === 'proxy')
+type RuleOption = { value: string; label: string; flag?: string; icon?: typeof Globe2 }
+const ruleConnections = computed(() => {
+  const options = new Map<string, RuleOption>()
+  for (const s of entries.value) {
+    if (s.Unsupported) continue
+    const region = country(s)
+    options.set(s.ID, {
+      value: s.ID,
+      label: [title(s), region?.[language.value], protocol(s), s.Source].filter(Boolean).join(' · '),
+      flag: region?.flag,
+      icon: region ? undefined : Globe2,
+    })
+  }
+  return options
+})
+const ruleOptions = computed(() => {
+  const main = chosen.value && ruleConnections.value.get(chosen.value.ID)
+  const options: RuleOption[] = [{ value: '', label: t.value.mainConnection, flag: main?.flag, icon: main?.icon }]
+  if (ruleConnection.value && !ruleConnections.value.has(ruleConnection.value)) {
+    options.push({ value: ruleConnection.value, label: t.value.missingConnection, icon: AlertTriangle })
+  }
+  return options.concat(Array.from(ruleConnections.value.values()))
+})
+function removing(s: Entry) {
+  return dialog.value === 'deleteGroup'
+    ? deleteMembers.value && s.Group === input.value
+    : dialog.value === 'remove' && s.Source === name.value
+}
+const removingTarget = computed(
+  () => advancedMode.value && entries.value.some((s) => removing(s) && rules.value.some((r) => r.connection === s.ID)),
+)
 const removalHint = computed(() => {
-  const removing = (s: Entry) =>
-    dialog.value === 'deleteGroup'
-      ? deleteMembers.value && s.Group === input.value
-      : dialog.value === 'remove' && s.Source === name.value
   if (!chosen.value || !removing(chosen.value)) return ''
   const next = entries.value.find((s) => !s.Unsupported && !removing(s))
   const live = connected.value || waiting.value
@@ -938,6 +983,7 @@ async function load() {
   lan.value = data.LAN.port ? data.LAN : { ...defaultLAN }
   if (data.DNS) dns.value = data.DNS
   mode.value = data.Mode ?? 'selective'
+  advancedMode.value = data.AdvancedMode
   rules.value = data.Rules
   state.value = data.State
   phase.value = data.State === 'waiting' ? ((await api.WaitPhase?.()) ?? '') : ''
@@ -960,14 +1006,14 @@ function wave(i: number, side: number) {
     (96 + offset * 2)
   )
 }
-async function perform(fn: () => Promise<unknown>, msg: Message) {
+async function perform(fn: () => Promise<unknown>, msg?: Message) {
   if (busy.value) return
   busy.value = true
   try {
     await fn()
     await load()
     close()
-    notify(msg)
+    if (msg) notify(msg)
   } catch (e) {
     const text = errorMessage(e)
     if (dialog.value) {
@@ -1072,6 +1118,7 @@ function edit(i = -1) {
   index.value = i
   const r = rules.value[i]
   action.value = r?.action ?? 'proxy'
+  ruleConnection.value = r?.connection ?? ''
   for (const { key } of ruleFields.value) fields.value[key] = r?.[key]?.join('\n') || ''
   open('rule', r?.name ?? '')
 }
@@ -1083,6 +1130,7 @@ async function commitRule() {
     domains: [],
     prefixes: [],
   }
+  if (r.action === 'proxy' && ruleConnection.value) r.connection = ruleConnection.value
   for (const { key } of ruleFields.value) {
     const unique = new Set<string>()
     const parts = splitConditions(key, fields.value[key])
@@ -1354,6 +1402,7 @@ async function refreshStatus() {
         updateCatalog(data)
         const wasMode = mode.value
         mode.value = data.Mode
+        advancedMode.value = data.AdvancedMode
         if (dialog.value === 'mode' && nextMode.value === wasMode) nextMode.value = data.Mode
       }
     }
@@ -1813,7 +1862,7 @@ onUnmounted(() => {
                         data-edit
                         :aria-label="t.editConnection"
                         :data-tip="t.editConnection"
-                        :disabled="busy || !!job || (waiting && s.Selected)"
+                        :disabled="busy || !!job || (waiting && (s.Selected || usesRuleConnection(s.ID)))"
                         @click="editConnection(s)"
                       >
                         <Pencil :size="17" />
@@ -1935,6 +1984,21 @@ onUnmounted(() => {
               <span class="position">{{ i + 1 }}</span>
               <button class="ruleName" @click="edit(i)" :disabled="busy">
                 <b class="cut">{{ r.name || t.rule + (i + 1) }}</b>
+                <small
+                  v-if="advancedMode && r.connection"
+                  class="rule-target"
+                  :class="{ bad: !ruleConnections.has(r.connection) }"
+                  :data-tip="ruleConnections.get(r.connection)?.label ?? t.missingConnection"
+                >
+                  <img
+                    v-if="ruleConnections.get(r.connection)?.flag"
+                    class="country-flag"
+                    alt=""
+                    :src="ruleConnections.get(r.connection)?.flag"
+                  />
+                  <Globe2 v-else-if="ruleConnections.has(r.connection)" :size="14" />
+                  <span class="cut">{{ ruleConnections.get(r.connection)?.label ?? t.missingConnection }}</span>
+                </small>
                 <span class="filters">
                   <template v-for="g in ruleFields" :key="g.key">
                     <small v-if="r[g.key]?.length" :data-tip="r[g.key]?.slice(0, 8).join(' · ')"
@@ -2044,6 +2108,22 @@ onUnmounted(() => {
                 English
               </button>
             </div>
+          </div>
+          <div class="item">
+            <SlidersVertical />
+            <div>
+              <b>{{ t.advancedMode }}</b><small>{{ t.advancedModeHint }}</small>
+              <small v-if="connected && selectiveTargets.size">{{ t.interrupt }}</small>
+            </div>
+            <button
+              class="pref-switch push"
+              role="switch"
+              data-setting="AdvancedMode"
+              :disabled="!ready || busy"
+              :aria-label="t.advancedMode"
+              :aria-checked="advancedMode"
+              @click="perform(() => api!.SetAdvancedMode(!advancedMode))"
+            ></button>
           </div>
           <button
             type="button"
@@ -2315,7 +2395,7 @@ onUnmounted(() => {
           <small v-if="editIssue" class="bad" role="alert" data-edit-issue>{{
             issue({ Issue: editIssue })
           }}</small>
-          <small v-if="editing.Selected && connected">{{ t.editActive }}</small>
+          <small v-if="connected && (editing.Selected || usesRuleConnection(editing.ID))">{{ t.editActive }}</small>
         </template>
         <template v-else-if="dialog === 'group'"
           ><label
@@ -2334,6 +2414,7 @@ onUnmounted(() => {
           >
           <small>{{ deleteMembers ? t.purgeHint : t.keepMembers }}</small>
           <span v-if="removalHint" class="remove-effect">{{ removalHint }}</span>
+          <span v-if="removingTarget" class="remove-effect">{{ t.removeRuleTarget }}</span>
         </template>
         <template v-else-if="dialog === 'subscribe' || dialog === 'schedule'">
           <label class="row follow"
@@ -2356,7 +2437,7 @@ onUnmounted(() => {
           <small>{{ t.scheduleIdle }}</small>
         </template>
         <template v-else-if="dialog === 'rule'">
-          <div class="ruleTop">
+          <div class="ruleTop" :class="{ 'with-connection': showRuleConnection }">
             <label>{{ t.name }}<input v-model.trim="name" maxlength="96" :placeholder="t.example" /></label>
             <div>
               {{ t.action
@@ -2367,7 +2448,19 @@ onUnmounted(() => {
                 :options="Object.values(actions)"
               />
             </div>
+            <div v-if="showRuleConnection" class="rule-connection">
+              {{ t.ruleConnection }}
+              <Choice
+                :label="t.ruleConnection"
+                :model-value="ruleConnection"
+                @update:model-value="ruleConnection = String($event)"
+                :options="ruleOptions"
+              />
+            </div>
           </div>
+          <small v-if="showRuleConnection && ruleConnection && !ruleConnections.has(ruleConnection)" class="bad">
+            {{ t.missingConnection }}
+          </small>
           <div class="explain"><Info :size="16" />{{ t.orHint }}</div>
           <div v-for="g in ruleFields" :key="g.key" class="ruleField">
             <label :for="g.key"><component :is="g.icon" :size="17" />{{ g.name }}</label>
@@ -2698,6 +2791,7 @@ onUnmounted(() => {
         <p v-else-if="dialog === 'remove'">
           {{ t.removeHint.replace('{name}', name).replace('{count}', String(count(name))) }}
           <span v-if="removalHint" class="remove-effect">{{ removalHint }}</span>
+          <span v-if="removingTarget" class="remove-effect">{{ t.removeRuleTarget }}</span>
         </p>
         <p v-else-if="dialog === 'removeRule'">
           {{ t.removeRuleHint.replace('{name}', () => name) }}

@@ -185,6 +185,30 @@ func Active(path string) (Server, error) {
 	}
 	return c.find(c.selected)
 }
+
+// Resolve the default and rule-specific connections from one catalog snapshot.
+// A missing or unsupported entry has no eligible outbound.
+func RoutingServers(path string, ids []string) (Server, map[string]Server, error) {
+	c, err := read(path)
+	if err != nil {
+		return Server{}, nil, err
+	}
+	main, err := c.find(c.selected)
+	if err != nil {
+		return Server{}, nil, err
+	}
+	servers := make(map[string]Server, len(ids))
+	for _, id := range ids {
+		if id == main.ID {
+			continue
+		}
+		if server, err := c.find(id); err == nil {
+			servers[id] = identity(server)
+		}
+	}
+	return main, servers, nil
+}
+
 func List(path string) ([]Entry, error) {
 	list, _, e := ListGroups(path)
 	return list, e

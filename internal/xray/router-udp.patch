@@ -16,7 +16,7 @@ diff --git a/app/dispatcher/default.go b/app/dispatcher/default.go
  	}
  
 -	ob.Tag = handler.Tag()
-+	if inTag == "capture" && handler.Tag() == "upstream" && unresolvedUDP(destination, d.fdns) {
++	if inTag == "capture" && proxyOutbound(handler.Tag()) && unresolvedUDP(destination, d.fdns) {
 +		errors.LogWarning(ctx, "zakopW unresolved synthetic UDP destination")
 +		common.Close(link.Writer)
 +		common.Interrupt(link.Reader)

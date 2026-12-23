@@ -78,6 +78,88 @@ func TestServiceActivation(t *testing.T) {
 	}
 }
 
+func TestRuleConnections(t *testing.T) {
+	const id = "0123456789abcdef01234567"
+	dns := netip.MustParseAddr("10.0.2.3")
+	target := profiles.Server{Scheme: "socks5", Host: "203.0.113.9", Port: 1080}
+	a := desk.Activation{
+		Server: serviceFixture(), Connections: map[string]profiles.Server{id: target},
+		Rules: []policy.Rule{
+			{Action: "direct", Domains: []string{"equal:safe.example.org"}},
+			{Action: "proxy", Connection: id, Processes: []string{"app.exe"}, Prefixes: []string{"203.0.113.40"}},
+			{Action: "proxy", Domains: []string{"domain:example.org"}},
+			{Action: "proxy", Connection: id, Domains: []string{"domain:other.org"}},
+		},
+	}
+	p, err := servicePlanFor(t.Context(), &a, dns)
+	if err != nil || len(p.RuleProxies) != 1 {
+		t.Fatal("expected one additional outbound", err)
+	}
+	rows, resolve, _ := p.XrayRules()
+	if !resolve || len(rows) != 5 {
+		t.Fatal("rule IP resolution or count")
+	}
+	for i, tag := range []string{"bypass", "upstream-0", "upstream-0", "upstream", "upstream-0"} {
+		if rows[i]["outboundTag"] != tag {
+			t.Fatal("incorrect outbound", i)
+		}
+	}
+	core, err := p.XrayCore(53, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := core["outbounds"].([]policy.Object)
+	node := out[len(out)-1]
+	if node["tag"] != "upstream-0" || node["protocol"] != "socks" || node["settings"].(policy.Object)["address"] != target.Host {
+		t.Fatal("wrong pinned endpoint")
+	}
+	a.Rules[1].Prefixes = []string{target.Host}
+	if _, err := servicePlanFor(t.Context(), &a, dns); err == nil {
+		t.Fatal("allowed recursive capture of a pinned endpoint")
+	}
+	a.Rules[1].Prefixes = nil
+	delete(a.Connections, id)
+	if _, err := servicePlanFor(t.Context(), &a, dns); err == nil {
+		t.Fatal("accepted incomplete activation")
+	}
+	a.Connections[id] = profiles.Server{Scheme: "freedom"}
+	if _, err := servicePlanFor(t.Context(), &a, dns); err == nil {
+		t.Fatal("accepted invalid extra outbound")
+	}
+}
+
+func TestIndependentRulePools(t *testing.T) {
+	const id = "0123456789abcdef01234567"
+	pool := func(host string) profiles.Server {
+		return profiles.Server{Scheme: "balancer", Pool: &profiles.Pool{Members: []profiles.Server{
+			{Scheme: "socks5", Host: host, Port: 1080},
+		}}}
+	}
+	a := desk.Activation{
+		Server: pool("203.0.113.8"), Connections: map[string]profiles.Server{id: pool("203.0.113.9")},
+		Rules: []policy.Rule{{Action: "proxy", Connection: id, Domains: []string{"example"}}},
+	}
+	p, err := servicePlanFor(t.Context(), &a, netip.MustParseAddr("10.0.2.3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	core, err := p.XrayCore(53, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routing := core["routing"].(policy.Object)
+	pools := routing["balancers"].([]policy.Object)
+	for i, prefix := range []string{"node-", "rule-0-node-"} {
+		if pools[i]["selector"].([]string)[0] != prefix || pools[i]["fallbackTag"] != "pool-reject" {
+			t.Fatal("pool selector or fallback")
+		}
+	}
+	rows := routing["rules"].([]policy.Object)
+	if rows[0]["balancerTag"] != "pool-0" || rows[1]["balancerTag"] != "pool" || rows[len(rows)-1]["outboundTag"] != "upstream" {
+		t.Fatal("separate pool routes")
+	}
+}
+
 func TestLANActivation(t *testing.T) {
 	for _, mode := range []string{"selective", "global"} {
 		for _, address := range []string{"0.0.0.0", "127.0.0.1", "10.0.2.15"} {

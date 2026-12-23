@@ -218,6 +218,10 @@ func storeEdited(d db, name string, src source) error {
 // A subscription edit lasts until the next successful refresh. Keep the ID,
 // group and selection stable even if the complete link was replaced.
 func EditConnection(path string, edit Edit) (reload bool, restore func() error, err error) {
+	return EditRoutedConnection(path, edit, false)
+}
+
+func EditRoutedConnection(path string, edit Edit, pinned bool) (reload bool, restore func() error, err error) {
 	err = write(path, func(d db, c catalog) error {
 		if edit.ID == "" {
 			return errMissing
@@ -258,12 +262,13 @@ func EditConnection(path string, edit Edit) (reload bool, restore func() error, 
 					src.Originals[old.ID] = old
 				}
 				src.Servers[i] = next
-				reload = c.selected == old.ID && !reflect.DeepEqual(identity(old), identity(next))
+				selected := c.selected
+				reload = (pinned || selected == old.ID) && !reflect.DeepEqual(identity(old), identity(next))
 				if reload {
 					restore = func() error {
 						return write(path, func(d db, c catalog) error {
 							current := c.sources[name]
-							if current.URL != src.URL || i >= len(current.Servers) || !reflect.DeepEqual(current.Servers[i], next) || c.selected != old.ID {
+							if current.URL != src.URL || i >= len(current.Servers) || !reflect.DeepEqual(current.Servers[i], next) || c.selected != selected {
 								return errMissing
 							}
 							if wasEdited {

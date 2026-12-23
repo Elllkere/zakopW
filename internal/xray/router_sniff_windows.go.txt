@@ -3,6 +3,7 @@ package dispatcher
 import (
 	"context"
 	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/xtls/xray-core/common/net"
@@ -14,6 +15,10 @@ import (
 
 var routerQueries = make(chan struct{}, 4)
 var routerPool = netip.MustParsePrefix("198.18.0.0/15")
+
+func proxyOutbound(tag string) bool {
+	return tag == "upstream" || strings.HasPrefix(tag, "upstream-")
+}
 
 // Neither the local FakeDNS pool nor a router's synthetic address is a
 // meaningful literal at the remote proxy. Leave explicit direct rules alone.

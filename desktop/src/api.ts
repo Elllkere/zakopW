@@ -86,6 +86,7 @@ export type Action = 'proxy' | 'direct' | 'block'
 export type Rule = {
   name: string
   action: Action
+  connection?: string
   disabled?: boolean
   processes: string[]
   domains: string[]
@@ -154,6 +155,7 @@ type Desktop = {
   SetDNS(settings: DNS): Promise<void>
   SetLAN(settings: LANProxy): Promise<void>
   SetMode(mode: Mode): Promise<void>
+  SetAdvancedMode(enabled: boolean): Promise<void>
   Revision(): Promise<number>
   ActiveCountry(id: string): Promise<string>
   ChooseSiteIcon(): Promise<string>
@@ -193,6 +195,7 @@ type Desktop = {
     LAN: LANProxy
     DNS: DNS
     Mode: Mode
+    AdvancedMode: boolean
     Rules: Rules
     Entries: Entry[]
     Groups: ConnectionGroup[]

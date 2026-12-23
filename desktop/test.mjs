@@ -56,6 +56,7 @@ try {
       LAN: { enabled: false, address: '', port: 0 },
       Groups: [],
       Mode: 'selective',
+      AdvancedMode: localStorage.getItem('mockAdvancedMode') === 'true',
       DNS: { protocol: '', provider: '', route: '', fallback: false },
       State: 'disconnected',
       Entries: entries,
@@ -215,7 +216,7 @@ try {
     }
     let service = location.hash === '#upgrade' ? 'upgrade' : location.hash === '#portable' ? 'missing' : ''
     if (service) data.State = 'offline'
-    data.Version = '1.1.0'
+    data.Version = '1.2.0'
     data.Edition = service ? 'Portable' : 'Lab'
     const prefs = { AutoStart: false, CloseToTray: true }
     window.runtime = {
@@ -243,7 +244,7 @@ try {
         App: {
           CheckUpdate: async (force) => {
             window.forcedUpdateCheck = force
-            return window.mockRelease ?? { Status: 'current', Version: '1.1.0' }
+            return window.mockRelease ?? { Status: 'current', Version: '1.2.0' }
           },
           InstallUpdate: async (version) => {
             window.requestedVersion = version
@@ -296,6 +297,11 @@ try {
           SetMode: async (mode) => {
             data.Mode = mode
             if (data.State === 'connected') generation++
+          },
+          SetAdvancedMode: async (enabled) => {
+            if (window.failRuleSave) throw 'Сохранение не удалось'
+            data.AdvancedMode = enabled
+            localStorage.setItem('mockAdvancedMode', String(enabled))
           },
           Paste: async () => window.mockPaste,
           ConnectionIssue: async (edit) => (edit.Host === 'wrong' ? 'host' : ''),
@@ -786,6 +792,51 @@ try {
   await cloudflare.click()
   assert.equal(await cloudflare.getAttribute('aria-checked'), 'true')
   await button('Изменить').first().click()
+  assert.equal(await button('Подключение').count(), 0)
+  await page.keyboard.press('Escape')
+  await click('Настройки')
+  const advanced = page.getByRole('switch', { name: 'Расширенный режим' })
+  assert.equal(await advanced.getAttribute('aria-checked'), 'false')
+  await page.evaluate(() => (window.failRuleSave = true))
+  await advanced.click()
+  await page.locator('.toast', { hasText: 'Сохранение не удалось' }).waitFor()
+  assert.equal(await advanced.getAttribute('aria-checked'), 'false')
+  await page.locator('.toast').click()
+  await page.evaluate(() => (window.failRuleSave = false))
+  await advanced.click()
+  await click('Правила')
+  await button('Изменить').first().click()
+  assert.equal(await button('Подключение').innerText(), 'Основное')
+  const pickedFlag = button('Подключение').locator('img.country-flag')
+  const mainFlag = await pickedFlag.getAttribute('src')
+  assert.ok(mainFlag)
+  await click('Подключение')
+  await page.getByRole('option', { name: /Premium 01.*VLESS/ }).click()
+  assert.equal(await pickedFlag.getAttribute('src'), mainFlag)
+  await click('Готово')
+  assert.equal(await page.evaluate(async () => (await window.go.main.App.Load()).Rules[0].connection), '1')
+  assert.match(await page.locator('.rule-target').first().innerText(), /Premium 01/)
+  assert.equal(await page.locator('.rule-target img').first().getAttribute('src'), mainFlag)
+  await click('Настройки')
+  await advanced.click()
+  await click('Правила')
+  assert.equal(await page.locator('.rule-target').count(), 0)
+  await button('Изменить').first().click()
+  assert.equal(await button('Подключение').count(), 0)
+  await page.locator('#domains').fill('.discord.com\n.discord.gg\n.discord.media\n//paused')
+  await click('Готово')
+  assert.equal(await page.evaluate(async () => (await window.go.main.App.Load()).Rules[0].connection), '1')
+  await click('Настройки')
+  await advanced.click()
+  await click('Правила')
+  assert.match(await page.locator('.rule-target').first().innerText(), /Premium 01/)
+  await button('Изменить').first().click()
+  assert.match(await button('Подключение').innerText(), /Premium 01/)
+  await click('Подключение')
+  await page.getByRole('option', { name: 'Основное' }).click()
+  await click('Готово')
+  assert.equal(await page.evaluate(async () => (await window.go.main.App.Load()).Rules[0].connection), undefined)
+  await button('Изменить').first().click()
   await page.locator('#domains').fill('goog\nequal:google.com')
   await page.locator('.scopeNotice').waitFor()
   await page.locator('#excludedDomains').fill('equal:mail.google.com\nstarts:ads.')
@@ -807,8 +858,11 @@ try {
   await page.locator('#prefixes').fill('203.0.113.2, 203.0.113.7')
   await page.locator('#processes').fill('Zoom.exe, Discord.exe')
   await click('Выбрать EXE')
+  await click('Подключение')
+  await page.getByRole('option', { name: /Premium 01.*VLESS/ }).click()
   await click('Действие')
   await page.getByRole('option', { name: 'Блокировка' }).click()
+  assert.equal(await button('Подключение').count(), 0)
   await page.locator('dialog .primary').click()
   await page.locator('dialog[open]').waitFor({ state: 'hidden' })
   assert.equal(await page.locator('.rules .actions, .rules .explain').count(), 0)
@@ -820,6 +874,7 @@ try {
   assert.match(await page.locator('.ruleName').last().innerText(), /Домены · 1\/3/)
   assert.deepEqual(saved[3].excludedDomains, ['starts:ads.', 'equal:mail.b.example.org'])
   assert.equal(saved[3].action, 'block')
+  assert.equal(saved[3].connection, undefined)
   await page.getByText('Правила сохранены', { exact: true }).waitFor()
   await page.getByRole('switch', { name: 'Видеосвязь' }).click()
   await button('Изменить').last().click()
@@ -909,8 +964,27 @@ try {
   for (const key of ['Подписки', 'Журнал', 'Настройки', 'Обзор']) await click(key)
   await page.goto(new URL('./ui/dist/index.html#countries', import.meta.url).href)
   await page.reload()
+  await click('Тёмная тема')
+  await click('Правила')
+  await button('Изменить').nth(1).click()
+  await click('Подключение')
+  const choices = page.locator('.rule-connection [role=option]')
+  await page.waitForFunction(() => {
+    const flags = [...document.querySelectorAll('.rule-connection [role=option] img')]
+    return flags.length === 5 && flags.every((flag) => flag.naturalWidth > 0)
+  })
+  assert.equal(await choices.locator('svg:first-child').count(), 2)
+  const german = choices.filter({ hasText: 'Германия' })
+  const germanFlag = await german.locator('img').getAttribute('src')
+  assert.notEqual(germanFlag, mainFlag)
+  await shot('rule-connections')
+  await german.click()
+  assert.equal(await pickedFlag.getAttribute('src'), germanFlag)
+  await page.keyboard.press('Escape')
+  await click('Светлая тема')
   await click('Подключения')
   await page.locator('[data-entry="5"] [data-country=FI]').waitFor()
+  assert.equal(await page.locator('[data-entry="2"] [data-country=DE]').getAttribute('src'), germanFlag)
   assert.equal(await page.locator('[data-unknown]').count(), 2)
   assert.equal(await page.locator('[data-entry="3"] b').innerText(), 'JP-01')
   assert.match(await page.locator('[data-entry="1"]').innerText(), /VLESS · XHTTP · FinalMask/)
@@ -1032,6 +1106,7 @@ try {
   await click('Настройки')
   await click('English')
   await checkDNSAlignment()
+  await page.locator('.toast').waitFor({ state: 'hidden' })
   await shot('settings-en')
   await lan.getByText('Allow connections from LAN', { exact: true }).waitFor()
   await lan.click()
@@ -1064,6 +1139,7 @@ try {
     'Applying rules will interrupt active TUN connections.',
   )
   await click('Add rule')
+  await button('Connection').waitFor()
   await click('Action')
   await page.getByRole('option', { name: 'Direct' }).click()
   await page.locator('dialog .primary').click()
@@ -1121,7 +1197,7 @@ try {
     await page.locator('.hero p').filter({ hasText: text }).waitFor()
   }
   const headerUpdate = page.locator('header [data-header-update]')
-  await page.evaluate(() => window.simulateRelease({ Status: 'available', Version: '1.1.1' }))
+  await page.evaluate(() => window.simulateRelease({ Status: 'available', Version: '1.2.1' }))
   assert.equal(await headerUpdate.count(), 0)
   await page.goto(new URL('./ui/dist/index.html#portable', import.meta.url).href)
   await page.reload()
@@ -1129,21 +1205,21 @@ try {
   await shot('idle-dark')
   assert.equal(await page.evaluate(() => window.forcedUpdateCheck), false)
   assert.equal(await headerUpdate.count(), 0)
-  await page.evaluate(() => window.simulateRelease({ Status: 'available', Version: '1.1.1' }))
+  await page.evaluate(() => window.simulateRelease({ Status: 'available', Version: '1.2.1' }))
   await page.locator('header [data-header-update] + [aria-label="Reload"]').waitFor()
-  await button('Обновить zakopW · v1.1.1').click()
-  await page.locator('dialog').getByText('Обновить v1.1.1', { exact: true }).waitFor()
+  await button('Обновить zakopW · v1.2.1').click()
+  await page.locator('dialog').getByText('Обновить v1.2.1', { exact: true }).waitFor()
   assert.equal(await page.evaluate(() => window.requestedVersion), undefined)
-  await page.evaluate(() => window.simulateRelease({ Status: 'available', Version: '1.2.0' }))
+  await page.evaluate(() => window.simulateRelease({ Status: 'available', Version: '1.3.0' }))
   await page.locator('dialog .primary').click()
   await page.locator('dialog [role=alert]').filter({ hasText: 'проверить пакет' }).waitFor()
-  assert.equal(await page.evaluate(() => window.requestedVersion), '1.1.1')
+  assert.equal(await page.evaluate(() => window.requestedVersion), '1.2.1')
   await page.keyboard.press('Escape')
-  await page.evaluate(() => window.simulateRelease({ Status: 'failed', Version: '1.2.0' }))
-  await button('Обновить zakopW · v1.2.0').waitFor()
+  await page.evaluate(() => window.simulateRelease({ Status: 'failed', Version: '1.3.0' }))
+  await button('Обновить zakopW · v1.3.0').waitFor()
   await page.evaluate(() => {
     delete window.requestedVersion
-    window.simulateRelease({ Status: 'current', Version: '1.1.0' })
+    window.simulateRelease({ Status: 'current', Version: '1.2.0' })
   })
   await headerUpdate.waitFor({ state: 'detached' })
   await click('Подключения')
@@ -1165,13 +1241,13 @@ try {
   await click('Открыть настройки')
   await page.locator('[data-setup]').waitFor()
   await page.locator('[data-app-update]').filter({ hasText: 'актуальная версия' }).waitFor()
-  await page.evaluate(() => (window.mockRelease = { Status: 'available', Version: '1.1.1' }))
+  await page.evaluate(() => (window.mockRelease = { Status: 'available', Version: '1.2.1' }))
   await page.locator('[data-check-update]').click()
   await page.locator('[data-install-update]').click()
   assert.equal(await page.evaluate(() => window.forcedUpdateCheck), true)
   await page.locator('dialog .primary').click()
   await page.locator('dialog [role=alert]').filter({ hasText: 'проверить пакет' }).waitFor()
-  assert.equal(await page.evaluate(() => window.requestedVersion), '1.1.1')
+  assert.equal(await page.evaluate(() => window.requestedVersion), '1.2.1')
   await page.keyboard.press('Escape')
   await shot('portable')
   await page.locator('[data-setup]').click()

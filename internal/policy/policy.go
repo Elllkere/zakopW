@@ -30,6 +30,7 @@ func (c Config) FakeRange4() string {
 }
 
 type Config struct {
+	AdvancedMode bool           `json:"advanced_mode,omitempty"`
 	LAN          LANProxy       `json:"lan,omitzero"`
 	DNS          DNSSettings    `json:"dns,omitzero"`
 	DomainSyntax string         `json:"domain_syntax,omitempty"`
@@ -59,8 +60,15 @@ type Balance struct {
 	Ping      Object
 	Settings  Object
 }
+type RuleProxy struct {
+	Connection string
+	Server     netip.AddrPort
+	Proxy      Object
+	Balance    *Balance
+}
 type Plan struct {
 	filteredDNS        []string
+	RuleProxies        []RuleProxy      `json:"-"`
 	Downloads          []netip.AddrPort `json:"-"`
 	Balance            *Balance         `json:"-"`
 	Keywords, Patterns []string
@@ -107,6 +115,10 @@ func parseFor(b []byte, endpoint netip.AddrPort, proxy Object, resolver netip.Ad
 func (c Config) CompileFor(endpoint netip.AddrPort, proxy Object, resolver netip.Addr) (Plan, error) {
 	if err := c.UpgradeDomains(); err != nil {
 		return Plan{}, err
+	}
+	if !c.AdvancedMode && len(ConnectionIDs(c.Rules)) != 0 {
+		c.Rules = slices.Clone(c.Rules)
+		clearConnections(c.Rules)
 	}
 	if resolver.IsValid() {
 		c.Resolver = resolver

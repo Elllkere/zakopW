@@ -11,6 +11,14 @@ import (
 	"github.com/xtls/xray-core/transport"
 )
 
+func TestZakopWProxyOutbound(t *testing.T) {
+	for tag, want := range map[string]bool{"upstream": true, "upstream-0": true, "upstream-11": true, "bypass": false, "reject": false, "node-0": false} {
+		if proxyOutbound(tag) != want {
+			t.Fatal("unexpected proxy route", tag)
+		}
+	}
+}
+
 func TestZakopWMeterLink(t *testing.T) {
 	table := new(meter.Table)
 	var out bytes.Buffer

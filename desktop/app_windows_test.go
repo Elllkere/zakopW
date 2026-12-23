@@ -143,6 +143,51 @@ func TestDesktopStorage(t *testing.T) {
 	}
 }
 
+func TestAdvancedModeBindings(t *testing.T) {
+	const id = "0123456789abcdef01234567"
+	root := t.TempDir()
+	a := &App{root: root, ctx: t.Context()}
+	if err := a.Save(Rules{
+		{Action: "proxy", Connection: id, Domains: []string{"example"}},
+		{Action: "proxy", Connection: "0123456789abcdef01234568", Disabled: true, Domains: []string{"inactive"}},
+		{Action: "direct", Processes: []string{"direct.exe"}},
+		{Action: "block", Domains: []string{"blocked"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(advanced, active bool) {
+		t.Helper()
+		fresh := &App{root: root, ctx: t.Context()}
+		s, err := fresh.Load()
+		if err != nil || s.AdvancedMode != advanced || len(s.Rules) != 4 || s.Rules[0].Connection != id {
+			t.Fatal("lost switch or saved bindings", err)
+		}
+		ids, err := fresh.ruleConnections()
+		if err != nil || (active && (len(ids) != 1 || ids[0] != id)) || (!active && len(ids) != 0) {
+			t.Fatal("unexpected active bindings", err)
+		}
+		r := policy.RoutingRules(s.Rules, s.AdvancedMode)
+		if len(r) != 3 || (r[0].Connection == id) != advanced || r[1].Action != "direct" || r[2].Action != "block" {
+			t.Fatal("incorrect routing projection")
+		}
+	}
+	check(false, false)
+	for _, enabled := range []bool{true, false, true} {
+		if err := a.SetAdvancedMode(enabled); err != nil {
+			t.Fatal(err)
+		}
+		check(enabled, enabled)
+	}
+	if err := a.SetMode("global"); err != nil {
+		t.Fatal(err)
+	}
+	check(true, false)
+	if err := a.SetMode("selective"); err != nil {
+		t.Fatal(err)
+	}
+	check(true, true)
+}
+
 func TestStoredRoutingMode(t *testing.T) {
 	a := App{root: t.TempDir(), ctx: t.Context()}
 	var opts routing

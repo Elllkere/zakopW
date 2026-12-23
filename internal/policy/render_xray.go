@@ -2,6 +2,7 @@ package policy
 
 import (
 	"errors"
+	"maps"
 	"net/netip"
 	"strconv"
 )
@@ -138,23 +139,46 @@ func (p Plan) XrayCore(dnsPort int, ordered bool) (Object, error) {
 			{"type": "field", "inboundTag": []string{"lan"}, "outboundTag": "lan-reject"},
 		}, rules...)
 	}
-	if b := p.Balance; b != nil {
-		// Keep upstream for metering and DNS dialerProxy. Loopback redispatches
-		// only to the pool rule. An unmatched dispatch must never recurse or go direct.
-		out[0] = obj{"tag": "pool-reject", "protocol": "blackhole"}
-		out = append(out, obj{"tag": "upstream", "protocol": "loopback", "settings": obj{"inboundTag": "balance-in"}})
+	// Each pool gets a distinct loopback and selector. The single observatory
+	// uses the main pool's probe settings, or those of the first pinned pool.
+	var balancers []obj
+	var selectors []string
+	var ping obj
+	addPool := func(b *Balance, tag, suffix, prefix string) {
+		if len(balancers) == 0 {
+			ping = b.Ping
+		}
+		inbound, pool := "balance-in"+suffix, "pool"+suffix
+		out = append(out, obj{"tag": tag, "protocol": "loopback", "settings": obj{"inboundTag": inbound}})
 		for i, m := range b.Members {
-			node := obj{}
-			for k, v := range m {
-				node[k] = v
-			}
-			node["tag"] = "node-" + strconv.Itoa(i)
+			node := maps.Clone(m)
+			node["tag"] = prefix + strconv.Itoa(i)
 			out = append(out, node)
 		}
-		rules = append([]obj{{"type": "field", "inboundTag": []string{"balance-in"}, "balancerTag": "pool"}}, rules...)
+		rules = append([]obj{{"type": "field", "inboundTag": []string{inbound}, "balancerTag": pool}}, rules...)
+		selectors = append(selectors, prefix)
+		balancers = append(balancers, obj{"tag": pool, "selector": []string{prefix}, "fallbackTag": "pool-reject", "strategy": obj{"type": "leastLoad", "settings": b.Settings}})
+	}
+	if p.Balance != nil {
+		out = out[1:]
+		addPool(p.Balance, "upstream", "", "node-")
+	}
+	for i, target := range p.RuleProxies {
+		suffix := "-" + strconv.Itoa(i)
+		if target.Balance != nil {
+			addPool(target.Balance, "upstream"+suffix, suffix, "rule"+suffix+"-node-")
+			continue
+		}
+		node := maps.Clone(target.Proxy)
+		node["tag"] = "upstream" + suffix
+		out = append(out, node)
+	}
+	if len(balancers) > 0 {
+		// An unmatched loopback dispatch must never recurse or use a different proxy.
+		out = append([]obj{{"tag": "pool-reject", "protocol": "blackhole"}}, out...)
 		rules = append(rules, obj{"type": "field", "inboundTag": []string{"capture"}, "outboundTag": "upstream"})
-		routing["balancers"] = []obj{{"tag": "pool", "selector": []string{"node-"}, "fallbackTag": "pool-reject", "strategy": obj{"type": "leastLoad", "settings": b.Settings}}}
-		cfg["burstObservatory"] = obj{"subjectSelector": []string{"node-"}, "pingConfig": b.Ping}
+		routing["balancers"] = balancers
+		cfg["burstObservatory"] = obj{"subjectSelector": selectors, "pingConfig": ping}
 	}
 	routing["rules"] = rules
 	cfg["inbounds"], cfg["outbounds"], cfg["routing"] = in, out, routing

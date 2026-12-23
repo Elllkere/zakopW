@@ -2,6 +2,7 @@ package policy
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -71,9 +72,20 @@ func (p Plan) XrayDomains() []string {
 // rows preserve OR within one rule and the user's first-match priority.
 func (p Plan) XrayRules() (rows []Object, resolve, bypass bool) {
 	blockProcess := false
+	tags := make(map[string]string, len(p.RuleProxies))
+	for i, proxy := range p.RuleProxies {
+		tags[proxy.Connection] = "upstream-" + strconv.Itoa(i)
+	}
 	for i, r := range p.Rules {
 		tag := "upstream"
 		switch r.Action {
+		case "proxy":
+			if r.Connection != "" {
+				tag = tags[r.Connection]
+				if tag == "" {
+					tag = "reject"
+				}
+			}
 		case "direct":
 			tag, bypass = "bypass", true
 		case "block":
@@ -90,7 +102,7 @@ func (p Plan) XrayRules() (rows []Object, resolve, bypass bool) {
 		emit("ip", r.Prefixes)
 		if len(r.Prefixes) > 0 && !resolve {
 			for _, later := range p.Rules[i+1:] {
-				if len(later.Domains) > 0 && later.Action != r.Action {
+				if len(later.Domains) > 0 && (later.Action != r.Action || later.Connection != r.Connection) {
 					resolve = true
 					break
 				}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -57,13 +58,18 @@ func (a *App) EditConnection(edit profiles.Edit) error {
 	a.cancelScheduled()
 	state := a.Status()
 	path := desk.DB(a.root)
+	ids, err := a.ruleConnections()
+	if err != nil {
+		return err
+	}
+	pinned := slices.Contains(ids, edit.ID)
 	if state == "waiting" || (state != "connected" && a.wanted.Load()) {
 		current, e := profiles.Active(path)
-		if e != nil || current.ID == edit.ID {
+		if e != nil || current.ID == edit.ID || pinned {
 			return errors.New("Дождитесь восстановления подключения.")
 		}
 	}
-	reload, restore, e := profiles.EditConnection(path, edit)
+	reload, restore, e := profiles.EditRoutedConnection(path, edit, pinned)
 	switch {
 	case errors.Is(e, profiles.ErrDuplicate):
 		return errors.New("Такое подключение уже есть в этом источнике.")
