@@ -180,8 +180,8 @@ const messages = {
     'Queries go directly to the active adapter’s DNS over UDP, including in Global mode.',
   ],
   dnsScope: [
-    'В выборочном режиме настройка действует только на запросы, которые обрабатывает клиент.',
-    'In Selective mode, this setting applies only to queries handled by the client.',
+    'Пока клиент подключён, выбранный DNS обрабатывает системные запросы Windows всех приложений. Маршруты приложений не меняются.',
+    'While connected, the selected DNS provider handles Windows DNS queries for all apps. App routes stay the same.',
   ],
   dnsDirectHint: [
     'Запросы DNS пойдут в обход прокси даже в глобальном режиме.',
@@ -252,6 +252,15 @@ const messages = {
   ],
   domains: ['Домены', 'Domains'],
   excludedDomains: ['Исключения', 'Exclusions'],
+  processBypass: ['Обход прокси', 'Proxy bypass'],
+  processBypassHint: [
+    'Только для этих процессов. Домены, IP и подсети идут напрямую. Скрытое имя может не распознаться.',
+    'Only these processes connect directly to listed domains, IPs and subnets. Hidden names may go undetected.',
+  ],
+  needProxyProcess: [
+    'Для обхода прокси укажите процессы и выберите «Прокси».',
+    'Enter processes and select Proxy to use proxy bypass.',
+  ],
   excludedHint: [
     'Те же префиксы, включая //. Только для доменов этого правила.',
     'Same prefixes, including //. Only applies to domains in this rule.',
@@ -825,6 +834,20 @@ const errors = new Map<string, string>([
   ['Неизвестное действие в rules.json.', 'Unknown action in rules.json.'],
   ['Неизвестный формат правил.', 'Unknown rule format.'],
   ['Неизвестная команда.', 'Unknown command.'],
+  ['Не найден DNS-сервер активного адаптера.', 'No DNS server found on the active adapter.'],
+  ['Не удалось определить адрес сервера подключения. Проверьте DNS и профиль.', 'Could not resolve the server address. Check DNS and the connection profile.'],
+  ['Не удалось подготовить подключение. Проверьте профиль и правила.', 'Could not prepare the connection. Check the profile and rules.'],
+  ['Не удалось проверить приложения. Проверьте пути к EXE на этом компьютере.', 'Could not verify applications. Check EXE paths on this computer.'],
+  ['Не удалось очистить DNS-правила предыдущего сеанса.', 'Could not clean up DNS rules from the previous session.'],
+  ['Адаптер с таким именем уже существует. Проверьте сетевые подключения.', 'An adapter with this name already exists. Check network connections.'],
+  ['Не удалось запустить Xray. Проверьте установку Network.', 'Could not start Xray. Check the Network installation.'],
+  ['Xray не смог подготовить адаптер TUN и маршруты.', 'Xray could not prepare the TUN adapter and routes.'],
+  ['Не удалось включить фильтрацию приложений WFP.', 'Could not enable WFP application filtering.'],
+  ['Локальный DNS не ответил на проверку. Проверьте доступность 127.0.0.1:53.', 'Local DNS check failed. Check access to 127.0.0.1:53.'],
+  ['Не удалось применить правила DNS в Windows.', 'Could not apply Windows DNS rules.'],
+  ['DNS через TUN не ответил при запуске глобального режима.', 'DNS over TUN did not respond during Global mode startup.'],
+  ['Не удалось настроить маршруты TUN.', 'Could not configure TUN routes.'],
+  ['Не удалось подготовить драйвер WFP. Проверьте установку Network.', 'Could not prepare the WFP driver. Check the Network installation.'],
   [
     'Клиент отклонил команду. Проверьте подключение и пути к приложениям.',
     'Command rejected. Check your connection and application paths.',
@@ -887,6 +910,8 @@ const errors = new Map<string, string>([
   ['Проверьте подключение правила.', 'Check the connection assigned to this rule.'],
   ['Добавьте хотя бы одно условие.', 'Add at least one condition.'],
   ['Для исключений заполните поле «Домены».', 'Enter domains before adding exclusions.'],
+  ['Для обхода прокси укажите процессы и выберите «Прокси».', 'Enter processes and select Proxy to use proxy bypass.'],
+  ['Проверьте IP и подсети для обхода прокси.', 'Check the proxy bypass IPs and subnets.'],
   ['Слишком длинное название.', 'The name is too long.'],
   ['Недопустимое имя приложения.', 'Invalid application name.'],
   [

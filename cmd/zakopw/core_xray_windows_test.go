@@ -134,6 +134,13 @@ func TestTrialConfig(t *testing.T) {
 			}
 			tun := cfg["inbounds"].([]policy.Object)[0]
 			opts := tun["settings"].(policy.Object)
+			wantAdapter := "zakopW-Lab"
+			if layout.Portable {
+				wantAdapter = "zakopW"
+			}
+			if opts["name"] != wantAdapter || policy.Adapter != wantAdapter {
+				t.Fatalf("%s: TUN name %v, route lookup %q, want %q", mode, opts["name"], policy.Adapter, wantAdapter)
+			}
 			if (opts["autoSystemRoutingTable"] != nil) != (mode == "global") || (opts["autoSystemWfpBlockLeak"] != nil) != (mode == "global") {
 				t.Fatal("wrong routing scope")
 			}

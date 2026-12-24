@@ -254,6 +254,34 @@ func (a *App) controlWithoutLocked(action string, removing map[string]bool) erro
 		return unavailable
 	}
 	switch e {
+	case desk.ErrUplink:
+		return errors.New("Не найден DNS-сервер активного адаптера.")
+	case desk.ErrEndpoint:
+		return errors.New("Не удалось определить адрес сервера подключения. Проверьте DNS и профиль.")
+	case desk.ErrProfile:
+		return errors.New("Не удалось подготовить подключение. Проверьте профиль и правила.")
+	case desk.ErrApps:
+		return errors.New("Не удалось проверить приложения. Проверьте пути к EXE на этом компьютере.")
+	case desk.ErrRecovery:
+		return errors.New("Не удалось очистить DNS-правила предыдущего сеанса.")
+	case desk.ErrAdapterBusy:
+		return errors.New("Адаптер с таким именем уже существует. Проверьте сетевые подключения.")
+	case desk.ErrCore:
+		return errors.New("Не удалось запустить Xray. Проверьте установку Network.")
+	case desk.ErrTun:
+		return errors.New("Xray не смог подготовить адаптер TUN и маршруты.")
+	case desk.ErrWFP:
+		return errors.New("Не удалось включить фильтрацию приложений WFP.")
+	case desk.ErrLocalDNS:
+		return errors.New("Локальный DNS не ответил на проверку. Проверьте доступность 127.0.0.1:53.")
+	case desk.ErrDNSRules:
+		return errors.New("Не удалось применить правила DNS в Windows.")
+	case desk.ErrGlobalDNS:
+		return errors.New("DNS через TUN не ответил при запуске глобального режима.")
+	case desk.ErrRoutes:
+		return errors.New("Не удалось настроить маршруты TUN.")
+	case desk.ErrDriverStart:
+		return errors.New("Не удалось подготовить драйвер WFP. Проверьте установку Network.")
 	case driver.Missing:
 		return errors.New("Драйвер WFP не установлен.")
 	case driver.Inactive:

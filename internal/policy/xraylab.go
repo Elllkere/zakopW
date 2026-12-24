@@ -97,6 +97,24 @@ func (p Plan) XrayRules() (rows []Object, resolve, bypass bool) {
 				rows = append(rows, Object{"type": "field", "inboundTag": []string{"capture"}, key: values, "outboundTag": tag})
 			}
 		}
+		if len(r.ProcessBypass) > 0 && len(r.Processes) > 0 && tag != "reject" {
+			names, ips := r.processDestinations()
+			direct := func(key string, values []string) {
+				if len(values) > 0 {
+					bypass = true
+					rows = append(rows, Object{"type": "field", "inboundTag": []string{"capture"},
+						"process": r.Processes, key: values, "outboundTag": "bypass"})
+				}
+			}
+			direct("domain", Rule{Domains: names}.xrayDomains())
+			direct("ip", ips)
+		}
+		// Browsers can send classic DNS themselves instead of using Windows.
+		// Keep earlier rules and explicit bypasses ahead of this process match.
+		if p.Mode == "selective" && p.DNS.manual() && len(r.Processes) > 0 && r.Action == "proxy" && tag != "reject" {
+			rows = append(rows, Object{"type": "field", "inboundTag": []string{"capture"},
+				"process": r.Processes, "port": "53", "outboundTag": "dns-out"})
+		}
 		emit("process", r.Processes)
 		emit("domain", r.xrayDomains())
 		emit("ip", r.Prefixes)

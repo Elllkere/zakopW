@@ -21,6 +21,9 @@ var ErrDNS = errors.New("Недопустимые параметры DNS.")
 var ErrDNSLoop = errors.New("IP прямого DNS попадает под захват. Выберите DNS через прокси или измените IP-правило.")
 
 func (d DNSSettings) Valid() bool { return d.Validate() == nil }
+func (d DNSSettings) manual() bool {
+	return d.Protocol != "" && d.Protocol != "system"
+}
 func (d DNSSettings) Equal(o DNSSettings) bool {
 	return d.Protocol == o.Protocol && d.Provider == o.Provider && d.Route == o.Route && d.Fallback == o.Fallback && d.Backup == o.Backup && slices.Equal(d.Custom, o.Custom)
 }

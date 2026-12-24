@@ -1690,3 +1690,21 @@ aside,
 .exit-link:hover {
   color: var(--blue);
 }
+
+@media (max-height: 760px) {
+  .editor:has(#processBypass) form {
+    gap: 7px;
+  }
+  .editor:has(#processBypass) .ruleField {
+    row-gap: 2px;
+  }
+  .editor:has(#processBypass) textarea {
+    min-height: 39px;
+    height: clamp(39px, calc(12vh - 39px), 51px);
+    line-height: 16px;
+    padding-block: clamp(2px, calc(6vh - 37px), 8px);
+  }
+  .editor:has(#processBypass) .explain {
+    padding-block: 5px;
+  }
+}

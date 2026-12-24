@@ -38,7 +38,12 @@
     <CustomAction Id="SetFolderData" Property="PrepareZakopFolder" Value="[FolderMode]|[ProductCode]|[INSTALLFOLDER]" />
     <CustomAction Id="PrepareZakopFolder" BinaryRef="FolderCA" DllEntry="PrepareZakopFolder"
                   Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="SetRecoveryData" Property="ConfigureNetworkRecovery" Value="[#ServiceExe]" />
+    <CustomAction Id="ConfigureNetworkRecovery" BinaryRef="FolderCA" DllEntry="ConfigureNetworkRecovery"
+                  Execute="deferred" Impersonate="no" Return="check" />
     <InstallExecuteSequence>
+      <Custom Action="SetRecoveryData" Before="ConfigureNetworkRecovery" Condition="NOT Installed AND $Network=3" />
+      <Custom Action="ConfigureNetworkRecovery" After="InstallServices" Condition="NOT Installed AND $Network=3" />
       <Custom Action="SetRollbackData" Before="RollbackFolder" Condition="NOT Installed" />
       <Custom Action="RollbackFolder" Before="SetFolderData" Condition="NOT Installed" />
       <Custom Action="SetCommitData" Before="CleanupOnUninstall" Condition="Installed AND REMOVE~=&quot;ALL&quot;" />

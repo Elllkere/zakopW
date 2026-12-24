@@ -78,6 +78,9 @@ func controller(ctx context.Context, path, catalog string, desktop bool, service
 			var err error
 			if service != nil {
 				p, err = servicePlan(ctx, service.Take())
+				if err != nil && desk.FailureToken(err) == "" {
+					err = errors.Join(desk.ErrProfile, err)
+				}
 			} else if desktop {
 				dns := routes.Uplink().Resolver
 				if !dns.IsValid() {
@@ -115,10 +118,10 @@ func controller(ctx context.Context, path, catalog string, desktop bool, service
 			}
 			p = preloadApps(p, cacheFor(ctx), lookupFor(ctx))
 			if p, err = discoverApps(p); err != nil {
-				return p, err
+				return p, errors.Join(desk.ErrApps, err)
 			}
 			if err = validateApps(p); err != nil {
-				return p, err
+				return p, errors.Join(desk.ErrApps, err)
 			}
 			rememberApps(p, cacheFor(ctx))
 			return p.LiveDNS()
@@ -126,12 +129,12 @@ func controller(ctx context.Context, path, catalog string, desktop bool, service
 			if product != "" && p.WFP() {
 				if layout.Portable {
 					if err = driver.SessionPackage(product, true); err != nil {
-						return err
+						return errors.Join(desk.ErrDriverStart, err)
 					}
 					defer func() { err = errors.Join(err, driver.SessionPackage(product, false)) }()
 				}
 				if err = driver.StartOwned(product); err != nil {
-					return err
+					return errors.Join(desk.ErrDriverStart, err)
 				}
 				// runSession returns after all DNS, route, WFP and TUN cleanup.
 				defer func() { err = errors.Join(err, driver.StopOwned(product)) }()
@@ -176,14 +179,14 @@ func waitPreviousSession() error {
 
 func runSession(parent context.Context, path string, p policy.Plan, ready func()) (err error) {
 	if err = dnsmanager.RecoverGuest(); err != nil {
-		return err
+		return errors.Join(desk.ErrRecovery, err)
 	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 
 	c, err := startCore(ctx, p)
 	if err != nil {
-		return err
+		return errors.Join(desk.ErrCore, err)
 	}
 	defer func() {
 		// watch has released NRPT, routes and WFP before stopping the core.
@@ -209,11 +212,11 @@ func runSession(parent context.Context, path string, p policy.Plan, ready func()
 	}()
 	t, err := c.table(ctx, p)
 	if err != nil {
-		return err
+		return errors.Join(desk.ErrTun, err)
 	}
 	if p.Mode == "global" {
 		if err = awaitGlobalDNS(ctx); err != nil {
-			return err
+			return errors.Join(desk.ErrGlobalDNS, err)
 		}
 		ready()
 		ticker := time.NewTicker(2 * time.Second)
@@ -297,7 +300,11 @@ func clientLoop(ctx context.Context, input io.Reader, out io.Writer, read func()
 			state = "connected"
 		}
 		if err != nil {
-			fmt.Fprintf(out, "ERROR %s %s %d %s\n", action, state, generation, strings.Join(strings.Fields(err.Error()), " "))
+			detail := desk.FailureToken(err)
+			if detail == "" {
+				detail = strings.Join(strings.Fields(err.Error()), " ")
+			}
+			fmt.Fprintf(out, "ERROR %s %s %d %s\n", action, state, generation, detail)
 			return
 		}
 		fmt.Fprintf(out, "OK %s %s %d\n", action, state, generation)

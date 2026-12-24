@@ -76,7 +76,7 @@ func compiledProfile(ctx context.Context, s profiles.Server, compile func(netip.
 	for i, m := range resolved {
 		ep := pinned[i]
 		if errs[i] != nil {
-			last = errs[i]
+			last = errors.Join(desk.ErrEndpoint, errs[i])
 			continue
 		}
 		out := m.DesktopOutbound(ep)

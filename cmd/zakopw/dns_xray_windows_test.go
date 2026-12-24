@@ -2,7 +2,7 @@ package main
 
 import (
 	"bytes"
-
+	"context"
 	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
@@ -21,6 +21,40 @@ import (
 	dns "golang.org/x/net/dns/dnsmessage"
 	"zakopw/internal/policy"
 )
+
+func TestLocalDNSStall(t *testing.T) {
+	var calls atomic.Int32
+	stalled := monitorLocalDNS(t.Context(), time.Millisecond, func(context.Context) bool {
+		return calls.Add(1) == 3 // Two misses, recovery, then three consecutive misses.
+	})
+	select {
+	case <-stalled:
+		if calls.Load() != 6 {
+			t.Fatal("unexpected failure count", calls.Load())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("unresponsive resolver was not detected")
+	}
+}
+
+func TestLocalDNSCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stalled := monitorLocalDNS(ctx, time.Millisecond, func(context.Context) bool {
+		cancel()
+		return false
+	})
+	select {
+	case <-ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("probe did not start")
+	}
+	select {
+	case <-stalled:
+		t.Fatal("cancellation reported as a DNS failure")
+	case <-time.After(30 * time.Millisecond):
+	}
+}
 
 func trialDNSConfig(t *testing.T, mode string, d policy.DNSSettings) policy.Object {
 	t.Helper()

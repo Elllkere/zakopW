@@ -107,6 +107,39 @@ func (d *dnsLease) publish(ctx context.Context, p policy.Plan) error {
 	}
 }
 
+// The marker is answered by local FakeDNS even when the upstream is offline.
+// Space probes from completion so sleep or a slow probe cannot queue retries.
+func monitorLocalDNS(ctx context.Context, interval time.Duration, responds func(context.Context) bool) <-chan struct{} {
+	stalled := make(chan struct{})
+	go func() {
+		timer := time.NewTimer(interval)
+		defer timer.Stop()
+		failures := 0
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+			}
+			ok := responds(ctx)
+			if ctx.Err() != nil {
+				return
+			}
+			if ok {
+				failures = 0
+			} else {
+				failures++
+				if failures == 3 {
+					close(stalled)
+					return
+				}
+			}
+			timer.Reset(interval)
+		}
+	}()
+	return stalled
+}
+
 // The generated rule set has a unique .invalid name per domain list. Require
 // the live core to answer from the FakeIP pool before exposing the new NRPT.
 func waitSet(parent context.Context, marker, pool, server string) error {

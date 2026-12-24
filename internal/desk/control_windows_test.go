@@ -79,10 +79,16 @@ func TestLocalProtocol(t *testing.T) {
 	}
 }
 
-func TestDriverReplyCodes(t *testing.T) {
-	for code, err := range driverReplies {
+func TestFailureReplyCodes(t *testing.T) {
+	for code, err := range failureReplies {
+		if code < 2 {
+			continue
+		}
+		if FailureToken(fmt.Errorf("activation stopped: %w", err)) != err.Error() {
+			t.Fatal("lost failure token", code)
+		}
 		fields := []string{"ERROR", "connect", "disconnected", "0", err.Error()}
-		if got := replyCode(fields); got != code || got < 2 {
+		if got := replyCode(fields); int(got) != code || got < 2 {
 			t.Fatal(got)
 		}
 		if replyCode(append(fields, "details")) != 0 {

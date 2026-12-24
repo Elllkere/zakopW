@@ -1,10 +1,36 @@
 package router
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/xtls/xray-core/common/geodata"
+	"github.com/xtls/xray-core/common/session"
+	routes "github.com/xtls/xray-core/features/routing/session"
+)
 
 func TestZakopWProcessNameMatcher(t *testing.T) {
 	m := NewProcessNameMatcher([]string{"MiXeD.EXE", `C:\Lab\SELECTED.exe`})
 	if len(m.ProcessNames) != 1 || m.ProcessNames[0] != "mixed" || len(m.AbsPaths) != 1 || m.AbsPaths[0] != "c:/lab/selected.exe" {
 		t.Fatal("Windows process conditions changed", m)
+	}
+}
+
+func TestZakopWProcessDomain(t *testing.T) {
+	m, err := NewDomainMatcher([]*geodata.DomainRule{{Value: &geodata.DomainRule_Custom{Custom: &geodata.Domain{Type: geodata.Domain_Full, Value: "example.org"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := &routes.Context{Content: &session.Content{}}
+	ctx.Content.SetAttribute("zakopw.sniffed", "Example.org")
+	if m.Apply(ctx) {
+		t.Fatal("sniffed name escaped process scope")
+	}
+	m.processScoped = true
+	if !m.Apply(ctx) {
+		t.Fatal("missing process domain")
+	}
+	ctx.Content.SetAttribute("zakopw.sniffed", "")
+	if m.Apply(ctx) {
+		t.Fatal("matched unknown name")
 	}
 }

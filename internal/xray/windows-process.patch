@@ -36,3 +36,45 @@ diff --git a/app/router/condition.go b/app/router/condition.go
 +	if slices.Contains(m.ProcessNames, name) {
  		return true
  	}
+diff --git a/app/dispatcher/default.go b/app/dispatcher/default.go
+--- a/app/dispatcher/default.go
++++ b/app/dispatcher/default.go
+@@ -240,3 +240,10 @@
+ 	if request.ExcludeForIP != nil && destination.Address.Family().IsIP() && request.ExcludeForIP.Match(destination.Address.IP()) {
++		// Keep real destinations pinned. Only process-scoped rules may
++		// inspect this name, never ordinary DNS or IP routing.
++		if in := session.InboundFromContext(ctx); in != nil && in.Tag == "capture" && in.Name == "tun" {
++			if content := session.ContentFromContext(ctx); content != nil {
++				content.SetAttribute("zakopw.sniffed", domain)
++			}
++		}
+ 		return false
+ 	}
+diff --git a/app/router/condition.go b/app/router/condition.go
+--- a/app/router/condition.go
++++ b/app/router/condition.go
+@@ -49,3 +49,6 @@
+-type DomainMatcher struct{ geodata.DomainMatcher }
++type DomainMatcher struct {
++	geodata.DomainMatcher
++	processScoped bool
++}
+ 
+ func NewDomainMatcher(rules []*geodata.DomainRule) (*DomainMatcher, error) {
+@@ -65,3 +68,6 @@
+ 	domain := ctx.GetTargetDomain()
++	if domain == "" && m.processScoped {
++		domain = ctx.GetAttributes()["zakopw.sniffed"]
++	}
+ 	if len(domain) == 0 {
+ 		return false
+diff --git a/app/router/config.go b/app/router/config.go
+--- a/app/router/config.go
++++ b/app/router/config.go
+@@ -109,5 +109,6 @@
+ 		}
++		cond.processScoped = len(rr.Process) > 0
+ 		conds.Add(cond)
+ 	}
+ 
+ 	if len(rr.Process) > 0 {

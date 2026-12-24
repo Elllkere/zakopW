@@ -6,8 +6,21 @@ import (
 	"strings"
 	"testing"
 
+	"zakopw/internal/desk"
 	"zakopw/internal/policy"
 )
+
+func TestActivationFailureToken(t *testing.T) {
+	var out strings.Builder
+	err := clientLoop(t.Context(), strings.NewReader("connect\n"), &out,
+		func() (policy.Plan, error) { return policy.Plan{}, nil },
+		func(context.Context, policy.Plan, func()) error {
+			return errors.Join(desk.ErrLocalDNS, errors.New("private detail"))
+		})
+	if err != nil || out.String() != "OK ready disconnected 0\nERROR connect disconnected 0 local-dns\n" {
+		t.Fatal("expected only the DNS failure token", err)
+	}
+}
 
 func TestLifecycleCommands(t *testing.T) {
 	var output strings.Builder

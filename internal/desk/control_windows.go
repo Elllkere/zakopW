@@ -53,16 +53,59 @@ func endpoint() (string, string, error) {
 
 // Preserve the two-byte reply. 0 and 1 retain the original generic
 // failure/success meanings. Never forward diagnostic text to the UI.
-var driverReplies = map[byte]error{2: driver.Missing, 3: driver.Inactive, 4: driver.Mismatch, 5: driver.Unverified}
+var (
+	ErrUplink      = errors.New("uplink-dns")
+	ErrEndpoint    = errors.New("server-address")
+	ErrProfile     = errors.New("profile-plan")
+	ErrApps        = errors.New("app-paths")
+	ErrRecovery    = errors.New("dns-recovery")
+	ErrAdapterBusy = errors.New("adapter-busy")
+	ErrCore        = errors.New("xray-start")
+	ErrTun         = errors.New("tun-ready")
+	ErrWFP         = errors.New("wfp-start")
+	ErrLocalDNS    = errors.New("local-dns")
+	ErrDNSRules    = errors.New("dns-rules")
+	ErrGlobalDNS   = errors.New("global-dns")
+	ErrRoutes      = errors.New("route-sync")
+	ErrDriverStart = errors.New("driver-start")
+)
+
+var failureReplies = [...]error{
+	2: driver.Missing, 3: driver.Inactive, 4: driver.Mismatch, 5: driver.Unverified,
+	6:  ErrUplink,
+	7:  ErrEndpoint,
+	8:  ErrProfile,
+	9:  ErrApps,
+	10: ErrRecovery,
+	11: ErrAdapterBusy,
+	12: ErrCore,
+	13: ErrTun,
+	14: ErrWFP,
+	15: ErrLocalDNS,
+	16: ErrDNSRules,
+	17: ErrGlobalDNS,
+	18: ErrRoutes,
+	19: ErrDriverStart,
+}
+
+// Keep stage codes intact through cancellation and cleanup errors.
+func FailureToken(err error) string {
+	for _, cause := range failureReplies {
+		if cause != nil && errors.Is(err, cause) {
+			return cause.Error()
+		}
+	}
+	return ""
+}
 
 func replyCode(fields []string) byte {
 	if fields[0] == "OK" {
 		return 1
 	}
 	if len(fields) == 5 && fields[0] == "ERROR" {
-		for code, err := range driverReplies {
-			if fields[4] == err.Error() {
-				return code
+		for code, err := range failureReplies {
+			if err != nil && fields[4] == err.Error() {
+				return byte(code)
 			}
 		}
 	}
@@ -195,8 +238,8 @@ func transaction(name, action string, rate *Rate, pid uint32, payload []byte) (s
 		if b[0] == 1 {
 			state = "connected"
 		}
-		if err := driverReplies[b[1]]; err != nil {
-			return state, err
+		if int(b[1]) < len(failureReplies) && failureReplies[b[1]] != nil {
+			return state, failureReplies[b[1]]
 		}
 		if b[1] != 1 {
 			return state, errors.New("command rejected")

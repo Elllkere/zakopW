@@ -8,11 +8,11 @@ import (
 	"strings"
 )
 
-// A literal substring has no finite set of NRPT suffixes. Only a guest
-// session with such a rule receives all Windows DNS Client queries.
-// The core makes the final distinction between a suffix and its bare apex.
+// Windows DNS Client can resolve an application's names from a shared
+// service. A manual resolver therefore needs the root namespace even for
+// process-only rules. FakeDNS still uses just the matching domain rules.
 func (p Plan) DNSNamespaces() []string {
-	if len(p.Keywords)+len(p.Patterns) > 0 {
+	if (p.Mode == "selective" && p.DNS.manual()) || len(p.Keywords)+len(p.Patterns) > 0 {
 		return []string{"."}
 	}
 	names := slices.Clone(p.Exact)

@@ -158,7 +158,7 @@ func servicePlan(ctx context.Context, a *desk.Activation) (policy.Plan, error) {
 }
 func servicePlanFor(ctx context.Context, a *desk.Activation, dns netip.Addr) (policy.Plan, error) {
 	if !dns.IsValid() {
-		return policy.Plan{}, errors.New("active interface has no usable DNS server")
+		return policy.Plan{}, desk.ErrUplink
 	}
 	if !a.ValidServers() {
 		return policy.Plan{}, errors.New("invalid service activation")

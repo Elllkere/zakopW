@@ -212,3 +212,37 @@ func TestOrderedLoopback(t *testing.T) {
 		}
 	}
 }
+
+func TestProcessBypass(t *testing.T) {
+	r := Rule{Action: "proxy", Processes: []string{"chrome.exe"}, ProcessBypass: []string{
+		"domain:example.org", "203.0.113.1", "2001:db8::/32", "// ignored.example",
+	}}
+	p, err := Compile(orderedConfig(Rule{Action: "block", Prefixes: []string{"203.0.113.5"}}, r))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, resolve, bypass := p.XrayRules()
+	if resolve || !bypass || len(rows) != 4 || rows[0]["outboundTag"] != "reject" ||
+		rows[3]["outboundTag"] != "upstream" || len(p.XrayDomains()) != 0 ||
+		len(p.Routes) != 1 || len(p.ProcessNames) != 1 || len(r.ProcessBypass) != 4 {
+		t.Fatal("scope or order changed", rows)
+	}
+	for _, row := range rows[1:3] {
+		if row["outboundTag"] != "bypass" || row["process"].([]string)[0] != "chrome.exe" {
+			t.Fatal(row)
+		}
+	}
+	if d := rows[1]["domain"].([]string); len(d) != 1 || d[0] != "domain:example.org" || len(rows[2]["ip"].([]string)) != 2 {
+		t.Fatal(rows)
+	}
+	for _, bad := range []Rule{
+		{Action: "proxy", Domains: []string{"example.org"}, ProcessBypass: r.ProcessBypass},
+		{Action: "block", Processes: r.Processes, ProcessBypass: r.ProcessBypass},
+		{Action: "proxy", Processes: r.Processes, ProcessBypass: []string{"203.0.113.1/24"}},
+		{Action: "proxy", Processes: r.Processes, ProcessBypass: []string{"bad:example"}},
+	} {
+		if _, err := Compile(orderedConfig(bad)); err == nil {
+			t.Fatal("accepted invalid bypass", bad)
+		}
+	}
+}

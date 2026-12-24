@@ -137,15 +137,15 @@ func watch(ctx context.Context, path string, p policy.Plan, table routes.Table, 
 		var stop func() error
 		changed, stop, err = table.Monitor()
 		if err != nil {
-			return err
+			return errors.Join(desk.ErrRoutes, err)
 		}
 		defer func() { err = errors.Join(err, stop()) }()
 		if err = table.Check(table.Managed(p.Routes), nil); err != nil {
-			return err
+			return errors.Join(desk.ErrRoutes, err)
 		}
 		l, e := startWFP(ctx, p)
 		if e != nil {
-			return e
+			return errors.Join(desk.ErrWFP, e)
 		}
 		defer func() { err = errors.Join(err, l.close(cleanup == nil)) }()
 		exited = l.done
@@ -178,21 +178,34 @@ func watch(ctx context.Context, path string, p policy.Plan, table routes.Table, 
 		ticks = tick.C
 	}
 	if err = c.Sync(table.Managed(p.Routes)); err != nil {
-		return err
+		return errors.Join(desk.ErrRoutes, err)
 	}
 	var dnsExited <-chan struct{}
+	var dnsStalled <-chan struct{}
 	if mode == "lab-dns" {
 		marker := p.DomainMarker()
 		if e := waitSet(ctx, marker, p.FakeRange4(), "127.0.0.1:53"); e != nil {
-			return e
+			return errors.Join(desk.ErrLocalDNS, e)
 		}
 		var e error
 		dns, e = startDNS(ctx, p)
 		if e != nil {
-			return e
+			return errors.Join(desk.ErrDNSRules, e)
 		}
 		defer func() { err = errors.Join(err, dns.close()) }()
 		dnsExited = dns.done
+		if ready != nil && len(p.DNSNamespaces()) != 0 {
+			// A managed session replaces its entire core on rule changes.
+			// Never probe an old marker during a live lab ruleset update.
+			monitor, stop := context.WithCancel(ctx)
+			defer stop()
+			pool := p.FakeRange4()
+			dnsStalled = monitorLocalDNS(monitor, 3*time.Second, func(ctx context.Context) bool {
+				probe, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+				defer cancel()
+				return waitSet(probe, marker, pool, "127.0.0.1:53") == nil
+			})
+		}
 	}
 	if ready != nil {
 		ready()
@@ -212,6 +225,8 @@ func watch(ctx context.Context, path string, p policy.Plan, table routes.Table, 
 			return fmt.Errorf("WFP helper exited unexpectedly")
 		case <-dnsExited:
 			return fmt.Errorf("DNS manager exited unexpectedly")
+		case <-dnsStalled:
+			return desk.ErrLocalDNS
 		case <-ticks:
 			if pending == nil {
 				round++

@@ -9,6 +9,48 @@ import (
 	"testing"
 )
 
+func TestSelectiveProcessDNS(t *testing.T) {
+	c := orderedConfig(Rule{Action: "block", Processes: []string{"blocked.exe"}},
+		Rule{Action: "proxy", Processes: []string{"chrome.exe"}, ProcessBypass: []string{"domain:except.example"}})
+	for _, protocol := range []string{"", "system", "https", "tls", "udp", "tcp"} {
+		manual := protocol != "" && protocol != "system"
+		c.DNS = DNSSettings{Protocol: protocol}
+		if manual {
+			c.DNS.Provider, c.DNS.Route = "google", "direct"
+		}
+		p, err := Compile(c)
+		if err != nil {
+			t.Fatal(protocol, err)
+		}
+		p, err = p.LiveDNS()
+		if err != nil || len(p.XrayDomains()) != 0 || len(p.Routes) != 2 {
+			t.Fatal(protocol, err, p.XrayDomains(), p.Routes)
+		}
+		var want []string
+		if manual {
+			want = []string{"."}
+		}
+		if !slices.Equal(p.DNSNamespaces(), want) {
+			t.Fatal(protocol, p.DNSNamespaces())
+		}
+		rows, _, _ := p.XrayRules()
+		found := false
+		for i, row := range rows {
+			if row["outboundTag"] == "dns-out" {
+				if found || i != 2 || rows[0]["outboundTag"] != "reject" || rows[1]["outboundTag"] != "bypass" ||
+					rows[i+1]["outboundTag"] != "upstream" || row["port"] != "53" ||
+					!reflect.DeepEqual(row["process"], []string{"chrome.exe"}) || !reflect.DeepEqual(row["inboundTag"], []string{"capture"}) {
+					t.Fatal(protocol, rows)
+				}
+				found = true
+			}
+		}
+		if found != manual {
+			t.Fatal(protocol, rows)
+		}
+	}
+}
+
 func TestPausedDomains(t *testing.T) {
 	stored := []Rule{
 		{Action: "block", Domains: []string{"//keyword:ads", ".example.org", "// equal:other.test"},

@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+	"zakopw/internal/desk"
 	"zakopw/internal/layout"
 
 	"golang.org/x/sys/windows"
@@ -32,7 +33,7 @@ type ownedCore struct {
 // closes the core automatically, including on an unhandled process exit.
 func startCore(ctx context.Context, p policy.Plan) (*ownedCore, error) {
 	if _, err := net.InterfaceByName(policy.Adapter); err == nil {
-		return nil, fmt.Errorf("adapter %s already exists", policy.Adapter)
+		return nil, fmt.Errorf("%w: adapter %s already exists", desk.ErrAdapterBusy, policy.Adapter)
 	}
 	cfg, args, err := coreConfig(p)
 	if err != nil {

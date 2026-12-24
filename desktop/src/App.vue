@@ -110,6 +110,13 @@ const ruleFields = computed(
         example: 'Discord.exe\nTelegram.exe',
       },
       {
+        key: 'processBypass',
+        icon: Ban,
+        name: t.value.processBypass,
+        hint: t.value.processBypassHint,
+        example: 'domain:example.org\n203.0.113.0/24',
+      },
+      {
         key: 'domains',
         icon: Globe2,
         name: t.value.domains,
@@ -1061,8 +1068,11 @@ const actions = computed(
       block: { value: 'block', label: t.value.block, icon: Ban },
     }) as const,
 )
-const fields = ref({ processes: '', domains: '', excludedDomains: '', prefixes: '' })
-const groups = computed(() => ruleFields.value.filter((field) => field.key !== 'excludedDomains'))
+const fields = ref({ processes: '', processBypass: '', domains: '', excludedDomains: '', prefixes: '' })
+const groups = computed(() => ruleFields.value.filter(({ key }) => key !== 'excludedDomains' && key !== 'processBypass'))
+const editorFields = computed(() => ruleFields.value.filter(({ key }) =>
+  key !== 'processBypass' || fields.value.processBypass.trim() || (action.value === 'proxy' && fields.value.processes.trim()),
+))
 type RuleField = keyof typeof fields.value
 function splitConditions(key: RuleField, value: string) {
   if (key === 'processes') return value.split(/[\r\n;]+|(?<=\.exe),\s*/i)
@@ -1075,6 +1085,7 @@ function enabledDomain(value: string) {
 }
 function conditions(r: Rule, key: RuleField) {
   if (key === 'domains') return r.domains.filter(enabledDomain)
+  if (key === 'processBypass') return r.processBypass?.filter(enabledDomain) ?? []
   if (key === 'excludedDomains') {
     if (!r.domains.some(enabledDomain)) return []
     return r.excludedDomains?.filter(enabledDomain) ?? []
@@ -1144,6 +1155,10 @@ async function commitRule() {
       const values = (r[key] ??= [])
       values.push(text)
     }
+  }
+  if (r.processBypass?.some(enabledDomain) && (!r.processes.length || r.action !== 'proxy')) {
+    problem.value = t.value.needProxyProcess
+    return
   }
   if (r.excludedDomains?.some(enabledDomain) && !r.domains.length) {
     problem.value = t.value.needDomains
@@ -2477,7 +2492,7 @@ onUnmounted(() => {
             {{ t.missingConnection }}
           </small>
           <div class="explain"><Info :size="16" />{{ t.orHint }}</div>
-          <div v-for="g in ruleFields" :key="g.key" class="ruleField">
+          <div v-for="g in editorFields" :key="g.key" class="ruleField">
             <label :for="g.key"><component :is="g.icon" :size="17" />{{ g.name }}</label>
             <textarea
               :id="g.key"
@@ -2718,8 +2733,10 @@ onUnmounted(() => {
             </button>
             <small v-if="!nextDNS.protocol">{{ t.dnsAutoHint }}</small>
             <small v-else-if="nextDNS.protocol === 'system'">{{ t.dnsSystemHint }}</small>
-            <small v-else-if="nextDNS.route === 'direct'">{{ t.dnsDirectHint }}</small>
-            <small v-else>{{ t.dnsScope }}</small>
+            <small v-else>
+              {{ t.dnsScope }}
+              <template v-if="nextDNS.route === 'direct'">{{ t.dnsDirectHint }}</template>
+            </small>
           </div>
           <p v-if="connected && dnsChanged">{{ t.reloadHint }}</p>
         </template>

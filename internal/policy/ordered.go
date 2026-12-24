@@ -14,6 +14,7 @@ type Rule struct {
 	Connection      string   `json:"connection,omitempty"`
 	Disabled        bool     `json:"disabled,omitempty"`
 	Processes       []string `json:"processes"`
+	ProcessBypass   []string `json:"processBypass,omitempty"`
 	Domains         []string `json:"domains"`
 	ExcludedDomains []string `json:"excludedDomains,omitempty"`
 	Prefixes        []string `json:"prefixes"`
@@ -48,6 +49,7 @@ func activeDomains(values []string) []string {
 func (r Rule) effective() Rule {
 	hasDomains := len(r.Domains) > 0
 	r.Domains = activeDomains(r.Domains)
+	r.ProcessBypass = activeDomains(r.ProcessBypass)
 	r.ExcludedDomains = activeDomains(r.ExcludedDomains)
 	if len(r.Domains) == 0 && hasDomains {
 		r.ExcludedDomains = nil
@@ -87,6 +89,19 @@ func clearConnections(rules []Rule) {
 
 func bare(s string) bool { return !strings.ContainsAny(s, "\\/:") }
 
+// These destinations are matched only on already captured process flows.
+// Never add them to the system routes or the FakeDNS domain union.
+func (r Rule) processDestinations() (names, ips []string) {
+	for _, s := range r.ProcessBypass {
+		if _, err := netip.ParseAddr(s); err == nil || strings.Contains(s, "/") {
+			ips = append(ips, s)
+		} else {
+			names = append(names, s)
+		}
+	}
+	return
+}
+
 func compileOrdered(c Config) (Plan, error) {
 	rules := c.Rules
 	if c.Mode != "selective" || c.Process != "" || c.Processes != nil || len(c.Domains)+len(c.Prefixes) > 0 || len(rules) > 512 {
@@ -123,6 +138,24 @@ func compileOrdered(c Config) (Plan, error) {
 		}
 		if len(r.ExcludedDomains) > 0 && len(r.Domains) == 0 {
 			return bad("Для исключений заполните поле «Домены».")
+		}
+		if len(r.ProcessBypass) > 0 {
+			if len(r.Processes) == 0 || r.Action != "proxy" {
+				return bad("Для обхода прокси укажите процессы и выберите «Прокси».")
+			}
+			names, ips := r.processDestinations()
+			for _, s := range names {
+				if _, err := parseExpression(s); err != nil {
+					return bad(err.Error())
+				}
+			}
+			if len(ips) > 0 {
+				check := c
+				check.Processes, check.Prefixes, check.DNS = nil, ips, DNSSettings{}
+				if _, err := Compile(check); err != nil {
+					return bad("Проверьте IP и подсети для обхода прокси.")
+				}
+			}
 		}
 		if len(r.Processes)+len(rules[i].Domains)+len(r.Prefixes) == 0 {
 			return bad("Добавьте хотя бы одно условие.")

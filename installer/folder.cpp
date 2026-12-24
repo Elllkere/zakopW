@@ -120,6 +120,35 @@ bool folder(MSIHANDLE h, std::wstring path, wchar_t mode, const std::wstring& pr
 }
 }
 
+// Run once after InstallServices. A restarted controller recovers its NRPT
+// journal even if the DNS guard died in the same crash. Bound crash loops.
+extern "C" __declspec(dllexport) UINT __stdcall ConfigureNetworkRecovery(MSIHANDLE h) {
+    wchar_t exe[512]{};
+    DWORD size=ARRAYSIZE(exe);
+    if (MsiGetPropertyW(h,L"CustomActionData",exe,&size)!=ERROR_SUCCESS || !size)
+        return ERROR_INSTALL_FAILURE;
+    using Service=std::unique_ptr<SC_HANDLE__, decltype(&CloseServiceHandle)>;
+    Service scm(OpenSCManagerW(nullptr,nullptr,SC_MANAGER_CONNECT),CloseServiceHandle);
+    if (!scm) return ERROR_INSTALL_FAILURE;
+    Service svc(OpenServiceW(scm.get(),L"ZakopWNetwork",
+        SERVICE_QUERY_CONFIG|SERVICE_CHANGE_CONFIG|SERVICE_START),CloseServiceHandle);
+    if (!svc) return ERROR_INSTALL_FAILURE;
+    alignas(QUERY_SERVICE_CONFIGW) BYTE buffer[8192]{};
+    auto cfg=reinterpret_cast<QUERY_SERVICE_CONFIGW*>(buffer);
+    if (!QueryServiceConfigW(svc.get(),cfg,sizeof(buffer),&size) || !cfg->lpBinaryPathName)
+        return ERROR_INSTALL_FAILURE;
+    wchar_t expected[550]{};
+    if (swprintf_s(expected,L"\"%s\" msi-service",exe)<0) return ERROR_INSTALL_FAILURE;
+    if (_wcsicmp(cfg->lpBinaryPathName,expected)!=0) {
+        if (wcschr(exe,L' ') || swprintf_s(expected,L"%s msi-service",exe)<0 ||
+            _wcsicmp(cfg->lpBinaryPathName,expected)!=0) return ERROR_INSTALL_FAILURE;
+    }
+    SC_ACTION actions[]={{SC_ACTION_RESTART,3000},{SC_ACTION_RESTART,10000},{SC_ACTION_NONE,0}};
+    SERVICE_FAILURE_ACTIONSW recovery{3600,nullptr,nullptr,ARRAYSIZE(actions),actions};
+    return ChangeServiceConfig2W(svc.get(),SERVICE_CONFIG_FAILURE_ACTIONS,&recovery)
+        ? ERROR_SUCCESS : ERROR_INSTALL_FAILURE;
+}
+
 extern "C" __declspec(dllexport) UINT __stdcall PrepareZakopFolder(MSIHANDLE h) {
     wchar_t data[512]{};
     DWORD size=ARRAYSIZE(data);

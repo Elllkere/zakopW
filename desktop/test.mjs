@@ -218,7 +218,7 @@ try {
     }
     let service = location.hash === '#upgrade' ? 'upgrade' : location.hash === '#portable' ? 'missing' : ''
     if (service) data.State = 'offline'
-    data.Version = '1.2.1'
+    data.Version = '1.2.5'
     data.Edition = service ? 'Portable' : 'Lab'
     const prefs = { AutoStart: false, CloseToTray: true }
     window.runtime = {
@@ -246,7 +246,7 @@ try {
         App: {
           CheckUpdate: async (force) => {
             window.forcedUpdateCheck = force
-            return window.mockRelease ?? { Status: 'current', Version: '1.2.1' }
+            return window.mockRelease ?? { Status: 'current', Version: '1.2.5' }
           },
           InstallUpdate: async (version) => {
             window.requestedVersion = version
@@ -688,6 +688,7 @@ try {
   await page.keyboard.press('Escape')
   await page.locator('[data-dns]').click()
   await page.locator('[data-protocol=tls]').click()
+  await page.getByText(/системные запросы Windows всех приложений/).waitFor()
   await page.locator('[data-dns-primary] .trigger').click()
   await page.locator('[data-value=google]').click()
   await page.locator('[data-fallback]').click()
@@ -718,7 +719,9 @@ try {
   await page.locator('[data-dns-edit]').click()
   await page.locator('[data-dns-delete]').click()
   await page.locator('[data-path=direct]').click()
+  await page.getByText(/системные запросы Windows всех приложений/).waitFor()
   await page.locator('[data-protocol=system]').click()
+  assert.equal(await page.getByText(/системные запросы Windows всех приложений/).count(), 0)
   assert.equal(await page.locator('[data-dns-primary]').count(), 0)
   await page.keyboard.press('Escape')
   await page.getByText('Google · DoT').waitFor()
@@ -866,6 +869,10 @@ try {
   await page.locator('#domains').fill('goog\nequal:google.com')
   await page.locator('.scopeNotice').waitFor()
   await page.locator('#excludedDomains').fill('equal:mail.google.com\nstarts:ads.')
+  await page.locator('#processBypass').fill('domain:example.org\n203.0.113.0/24\n// example.net')
+  await click('Готово')
+  await button('Изменить').first().click()
+  assert.equal(await page.locator('#processBypass').inputValue(), 'domain:example.org\n203.0.113.0/24\n// example.net')
   await shot('editor')
   await page.setViewportSize({ width: 940, height: 650 })
   assert.ok(await page.locator('dialog[open]').evaluate((el) => el.scrollHeight <= el.clientHeight + 1))
@@ -1142,6 +1149,7 @@ try {
   await page.locator('[data-dns]').click()
   await page.getByText(/through the proxy to Google over HTTPS/).waitFor()
   await page.locator('[data-protocol=https]').click()
+  await page.getByText(/Windows DNS queries for all apps/).waitFor()
   await page.locator('dialog .primary').click()
   await page.getByText('Cloudflare · DoH').waitFor()
   for (const [key, initial] of [
@@ -1223,7 +1231,7 @@ try {
     await page.locator('.hero p').filter({ hasText: text }).waitFor()
   }
   const headerUpdate = page.locator('header [data-header-update]')
-  await page.evaluate(() => window.simulateRelease({ Status: 'available', Version: '1.2.2' }))
+  await page.evaluate(() => window.simulateRelease({ Status: 'available', Version: '1.2.6' }))
   assert.equal(await headerUpdate.count(), 0)
   await page.goto(new URL('./ui/dist/index.html#portable', import.meta.url).href)
   await page.reload()
@@ -1231,21 +1239,21 @@ try {
   await shot('idle-dark')
   assert.equal(await page.evaluate(() => window.forcedUpdateCheck), false)
   assert.equal(await headerUpdate.count(), 0)
-  await page.evaluate(() => window.simulateRelease({ Status: 'available', Version: '1.2.2' }))
+  await page.evaluate(() => window.simulateRelease({ Status: 'available', Version: '1.2.6' }))
   await page.locator('header [data-header-update] + [aria-label="Reload"]').waitFor()
-  await button('Обновить zakopW · v1.2.2').click()
-  await page.locator('dialog').getByText('Обновить v1.2.2', { exact: true }).waitFor()
+  await button('Обновить zakopW · v1.2.6').click()
+  await page.locator('dialog').getByText('Обновить v1.2.6', { exact: true }).waitFor()
   assert.equal(await page.evaluate(() => window.requestedVersion), undefined)
   await page.evaluate(() => window.simulateRelease({ Status: 'available', Version: '1.3.0' }))
   await page.locator('dialog .primary').click()
   await page.locator('dialog [role=alert]').filter({ hasText: 'проверить пакет' }).waitFor()
-  assert.equal(await page.evaluate(() => window.requestedVersion), '1.2.2')
+  assert.equal(await page.evaluate(() => window.requestedVersion), '1.2.6')
   await page.keyboard.press('Escape')
   await page.evaluate(() => window.simulateRelease({ Status: 'failed', Version: '1.3.0' }))
   await button('Обновить zakopW · v1.3.0').waitFor()
   await page.evaluate(() => {
     delete window.requestedVersion
-    window.simulateRelease({ Status: 'current', Version: '1.2.1' })
+    window.simulateRelease({ Status: 'current', Version: '1.2.5' })
   })
   await headerUpdate.waitFor({ state: 'detached' })
   await click('Подключения')
@@ -1267,13 +1275,13 @@ try {
   await click('Открыть настройки')
   await page.locator('[data-setup]').waitFor()
   await page.locator('[data-app-update]').filter({ hasText: 'актуальная версия' }).waitFor()
-  await page.evaluate(() => (window.mockRelease = { Status: 'available', Version: '1.2.2' }))
+  await page.evaluate(() => (window.mockRelease = { Status: 'available', Version: '1.2.6' }))
   await page.locator('[data-check-update]').click()
   await page.locator('[data-install-update]').click()
   assert.equal(await page.evaluate(() => window.forcedUpdateCheck), true)
   await page.locator('dialog .primary').click()
   await page.locator('dialog [role=alert]').filter({ hasText: 'проверить пакет' }).waitFor()
-  assert.equal(await page.evaluate(() => window.requestedVersion), '1.2.2')
+  assert.equal(await page.evaluate(() => window.requestedVersion), '1.2.6')
   await page.keyboard.press('Escape')
   await shot('portable')
   await page.locator('[data-setup]').click()

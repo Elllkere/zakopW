@@ -13,7 +13,6 @@ import (
 )
 
 const (
-	Adapter = "ZakopW-Lab"
 	Local4  = "172.31.254.1/30"
 	Local6  = "fd73:616b:6f70::1/126"
 	// Windows and router pools must not overlap. RouterFake4 is for explicit legacy profiles.

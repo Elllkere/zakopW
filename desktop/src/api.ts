@@ -91,6 +91,7 @@ export type Rule = {
   processes: string[]
   domains: string[]
   excludedDomains?: string[]
+  processBypass?: string[]
   prefixes: string[]
 }
 export type Rules = Rule[]

@@ -121,7 +121,7 @@ func TestReleaseLookup(t *testing.T) {
 		}
 	}
 	if serviceCompatibility("0.18.0") != "upgrade" || serviceCompatibility("1.0.3") != "upgrade" || serviceCompatibility("1.1.0") != "upgrade" ||
-		serviceCompatibility(minimumNetwork) != "installed" || serviceCompatibility("bad") != "conflict" {
+		serviceCompatibility("1.2.4") != "upgrade" || serviceCompatibility(minimumNetwork) != "installed" || serviceCompatibility("bad") != "conflict" {
 		t.Fatal("network version")
 	}
 }
