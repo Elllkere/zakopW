@@ -1101,11 +1101,19 @@ try {
   await page.reload()
   await click('Subscriptions')
   await page.getByText(/Remaining 0 B \/ 8 B · Expired/).waitFor()
-  await page.getByText('Unlimited · Used 0 B · No expiry').hover()
-  await page
-    .getByRole('tooltip')
-    .filter({ hasText: /As of .*\d\d:\d\d/ })
-    .waitFor()
+  const unlimited = page.getByText('Unlimited · Used 0 B · No expiry')
+  const usageTip = page.getByRole('tooltip').filter({ hasText: /As of .*\d\d:\d\d/ })
+  await page.evaluate(() => document.fonts.ready)
+  await unlimited.hover()
+  try {
+    await usageTip.waitFor({ timeout: 2000 })
+  } catch (error) {
+    if (error.name !== 'TimeoutError') throw error
+    // Scrolling can cancel the delayed tooltip. Re-enter to trigger a fresh pointerover.
+    await page.mouse.move(10, 10)
+    await unlimited.hover()
+    await usageTip.waitFor({ timeout: 2000 })
+  }
   assert.equal(await page.locator('.usage').count(), 3)
   assert.equal(await page.locator('.usage progress').count(), 2)
   assert.equal(
