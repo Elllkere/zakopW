@@ -234,6 +234,10 @@ const messages = {
   ],
   cancelConnect: ['Отменить подключение', 'Cancel connection'],
   language: ['Язык интерфейса', 'Language'],
+  animations: ['Анимации', 'Animations'],
+  motionSystem: ['Системные', 'System'],
+  motionOn: ['Включены', 'On'],
+  motionOff: ['Выключены', 'Off'],
   advancedMode: ['Расширенный режим', 'Advanced mode'],
   advancedModeHint: [
     'Включает выбор прокси для каждого правила. При выключении все правила «Прокси» используют основное подключение. Ваш выбор сохраняется.',

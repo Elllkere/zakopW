@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import type { CheckResult } from './api'
 import { vSmoothDialog } from './smoothDialog'
+import { motionMode, motionModes } from './motion'
 import { appError, language, t, setLanguage, translateError } from './i18n'
 import { computed, reactive, ref, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import {
   Activity,
+  Waves,
   ClipboardPaste,
   PackagePlus,
   PackageMinus,
@@ -2123,6 +2125,21 @@ onUnmounted(() => {
                 @click="chooseLanguage('en')"
               >
                 English
+              </button>
+            </div>
+          </div>
+          <div class="item">
+            <Waves /><b>{{ t.animations }}</b>
+            <div class="tabs push" role="group" :aria-label="t.animations">
+              <button
+                v-for="option in motionModes"
+                :key="option"
+                :data-motion="option"
+                :aria-pressed="motionMode === option"
+                :class="{ selected: motionMode === option }"
+                @click="motionMode = option"
+              >
+                {{ { system: t.motionSystem, on: t.motionOn, off: t.motionOff }[option] }}
               </button>
             </div>
           </div>

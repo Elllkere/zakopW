@@ -1377,13 +1377,11 @@ aside,
     border-color 0.2s,
     color 0.2s;
 }
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation: none !important;
-    transition: none !important;
-  }
+.reduce-motion *,
+.reduce-motion *::before,
+.reduce-motion *::after {
+  animation: none !important;
+  transition: none !important;
 }
 .ruleField .scopeNotice {
   color: var(--blue);
