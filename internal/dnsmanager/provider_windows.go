@@ -13,14 +13,41 @@ const nrpt = "PS_DnsClientNrptRule"
 
 type provider struct{ dns, cache *object }
 
-func (p provider) noPolicy() error {
-	return p.dns.call("PS_DnsClientNrptPolicy", "Get", map[string]any{"Effective": true}, func(*object) error { return fmt.Errorf("existing effective DNS policy") })
+func (p provider) effective() ([]rule, error) {
+	var rows []rule
+	err := p.dns.call("PS_DnsClientNrptPolicy", "Get", map[string]any{"Effective": true}, func(obj *object) error {
+		name, err := obj.field("Namespace")
+		if err != nil {
+			return err
+		}
+		server, err := obj.field("NameServers")
+		if err != nil {
+			return err
+		}
+		rows = append(rows, rule{name: name, server: server})
+		return nil
+	})
+	return rows, err
 }
 func (p provider) list() ([]rule, error) {
 	var rules []rule
 	err := p.dns.call(nrpt, "Get", nil, func(obj *object) error {
 		var row rule
-		for key, dst := range map[string]*string{"Name": &row.id, "Comment": &row.owner, "Namespace": &row.name, "NameServers": &row.server} {
+		// Windows Update rules may have a NULL comment. All other fields
+		// still require exactly one value.
+		comment, err := obj.get("Comment")
+		if err != nil {
+			return err
+		}
+		defer comment.clear()
+		switch comment.kind {
+		case vtBstr:
+			row.owner = comment.text()
+		case 0, 1: // VT_EMPTY, VT_NULL
+		default:
+			row.invalid = true
+		}
+		for key, dst := range map[string]*string{"Name": &row.id, "Namespace": &row.name, "NameServers": &row.server} {
 			val, err := obj.field(key)
 			if err != nil {
 				// Keep a foreign or modified rule visible without treating any of its

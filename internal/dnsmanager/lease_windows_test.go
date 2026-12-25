@@ -10,12 +10,13 @@ import (
 
 type memoryDB struct {
 	rows                            []rule
+	policies                        []rule
 	policy                          error
 	failAt, added, removed, flushes int
 }
 
-func (d *memoryDB) noPolicy() error       { return d.policy }
-func (d *memoryDB) list() ([]rule, error) { return slices.Clone(d.rows), nil }
+func (d *memoryDB) effective() ([]rule, error) { return d.policies, d.policy }
+func (d *memoryDB) list() ([]rule, error)      { return slices.Clone(d.rows), nil }
 func (d *memoryDB) add(name, owner string) error {
 	d.added++
 	d.rows = append(d.rows, rule{id: fmt.Sprint(d.added), name: name, owner: owner, server: local})
@@ -103,5 +104,72 @@ func TestChangedRuleIsPreserved(t *testing.T) {
 	db.rows[0].server = "10.77.0.53"
 	if l.update(nil) == nil || l.close() == nil || len(db.rows) != 1 || db.rows[0].server != "10.77.0.53" {
 		t.Fatal(db)
+	}
+}
+
+func TestWindowsUpdateDNS(t *testing.T) {
+	base := []rule{
+		{id: "a", name: "fe3cr.delivery.mp.microsoft.com", server: "162.159.36.2"},
+		{id: "b", name: "slscr.update.microsoft.com", server: "162.159.36.2"},
+	}
+	for _, mode := range []string{"root", "single", "rollback", "collision", "wrong server", "suffix", "invalid", "foreign", "missing", "duplicate", "changed id", "comment"} {
+		t.Run(mode, func(t *testing.T) {
+			db := &memoryDB{rows: slices.Clone(base), policies: slices.Clone(base)}
+			input := `["."]`
+			success := false
+			switch mode {
+			case "root":
+				success = true
+			case "single":
+				db.rows, db.policies = db.rows[:1], db.policies[:1]
+				input = `["games.test"]`
+				success = true
+			case "rollback":
+				db.failAt = 1
+			case "collision":
+				input = `["slscr.update.microsoft.com"]`
+			case "wrong server":
+				db.policies[0].server = "192.0.2.1"
+			case "suffix":
+				db.policies[0].name = "." + base[0].name
+				db.rows[0].name = db.policies[0].name
+			case "invalid":
+				db.rows[0].invalid = true
+			case "foreign":
+				db.rows = append(db.rows, rule{name: "other.test"})
+			case "missing":
+				db.policies = db.policies[:1]
+			case "duplicate":
+				db.policies[1] = base[0]
+			case "comment":
+				db.rows[0].owner = "foreign"
+			case "changed id":
+				l := lease{db: db, owner: "test", ids: map[string]string{}, patterns: true}
+				if err := l.checkPolicy(); err != nil {
+					t.Fatal(err)
+				}
+				if err := l.update([]string{"."}); err != nil {
+					t.Fatal(err)
+				}
+				db.rows[0].id = "new"
+				if l.update(nil) == nil || l.close() != nil || len(db.rows) != 2 || db.rows[0].id != "new" {
+					t.Fatal(db)
+				}
+				return
+			}
+			start := slices.Clone(db.rows)
+			var out strings.Builder
+			err := runLease(db, "test", "", strings.NewReader(input), &out, func() bool { return true }, true)
+			if (err == nil) != success || !slices.Equal(start, db.rows) || (out.String() == "NRPT READY 1\n") != success {
+				t.Fatal(db, err, out.String())
+			}
+			want := 0
+			if success || mode == "rollback" {
+				want = 1
+			}
+			if db.added != want || db.removed != want {
+				t.Fatal(db)
+			}
+		})
 	}
 }

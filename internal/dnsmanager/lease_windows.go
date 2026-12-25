@@ -20,7 +20,7 @@ type rule struct {
 	invalid                 bool
 }
 type backend interface {
-	noPolicy() error
+	effective() ([]rule, error)
 	list() ([]rule, error)
 	add(name, owner string) error
 	remove(id string) error
@@ -33,8 +33,10 @@ type lease struct {
 	owner    string
 	path     string
 	// A pending addition has no Windows ID until the next successful read.
-	ids   map[string]string
-	dirty bool
+	ids map[string]string
+	// Existing Windows Update rules are never journaled or removed.
+	external map[string]string
+	dirty    bool
 }
 
 var validName = regexp.MustCompile(`^\.?[a-z0-9-]+(\.[a-z0-9-]+)+$`)
@@ -44,16 +46,47 @@ func (l *lease) matches(r rule) bool {
 	return ok && !r.invalid && r.id != "" && r.server == local && r.owner == l.owner && (id == "" || id == r.id)
 }
 
+func updateDNS(r rule) bool {
+	return !r.invalid && r.owner == "" && r.server == "162.159.36.2" &&
+		(r.name == "fe3cr.delivery.mp.microsoft.com" || r.name == "slscr.update.microsoft.com")
+}
+
+// Require the same narrow exceptions in both effective and local policy.
+// Pin their local IDs before writing anything, including the recovery journal.
+func (l *lease) checkPolicy() error {
+	rows, err := l.db.effective()
+	if err != nil {
+		return err
+	}
+	l.external = make(map[string]string)
+	for _, r := range rows {
+		_, duplicate := l.external[r.name]
+		if !updateDNS(r) || duplicate {
+			return fmt.Errorf("existing effective DNS policy")
+		}
+		l.external[r.name] = ""
+	}
+	return nil
+}
+
 func (l *lease) verify() error {
 	rows, err := l.db.list()
 	if err != nil {
 		return err
 	}
-	if len(rows) != len(l.ids) {
-		return fmt.Errorf("unexpected NRPT rule count %d (want %d)", len(rows), len(l.ids))
+	if want := len(l.ids) + len(l.external); len(rows) != want {
+		return fmt.Errorf("unexpected NRPT rule count %d (want %d)", len(rows), want)
 	}
 	seen := map[string]bool{}
 	for _, r := range rows {
+		if id, ok := l.external[r.name]; ok {
+			if seen[r.name] || !updateDNS(r) || r.id == "" || (id != "" && id != r.id) {
+				return fmt.Errorf("unexpected Windows Update DNS rule")
+			}
+			seen[r.name] = true
+			l.external[r.name] = r.id
+			continue
+		}
 		if !l.matches(r) || seen[r.name] {
 			return fmt.Errorf("unexpected or externally edited NRPT rule for %q", r.name)
 		}
@@ -69,6 +102,9 @@ func (l *lease) update(names []string) error {
 	}
 	next := map[string]bool{}
 	for _, s := range names {
+		if _, conflict := l.external[s]; conflict {
+			return fmt.Errorf("DNS namespace already assigned")
+		}
 		root := l.patterns && len(names) == 1 && s == "."
 		if len(s) > 254 || (!root && !validName.MatchString(s)) || next[s] {
 			return fmt.Errorf("invalid or duplicate namespace %q", s)
@@ -156,7 +192,7 @@ func serve(db backend, owner string, src io.Reader, dst io.Writer, alive func() 
 }
 func runLease(db backend, owner, path string, src io.Reader, dst io.Writer, alive func() bool, patterns bool) (err error) {
 	l := lease{db: db, owner: owner, path: path, ids: map[string]string{}, patterns: patterns}
-	if err = db.noPolicy(); err != nil {
+	if err = l.checkPolicy(); err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, l.close()) }()
