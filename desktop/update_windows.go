@@ -25,7 +25,7 @@ import (
 )
 
 // build.ps1 supplies the same version to the PE manifest, Go and WiX.
-var appVersion = "1.3.0"
+var appVersion = "1.3.1"
 
 const githubRepo = "Elllkere/zakopW"
 const latestURL = "https://api.github.com/repos/" + githubRepo + "/releases/latest"
