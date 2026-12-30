@@ -100,4 +100,6 @@ jobs:
             --verify-tag --title "zakopW $GITHUB_REF_NAME" --generate-notes \
             --notes "Windows x64 · Portable. [Установка и обновление](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/README.md)
 
+          В Global по умолчанию включено правило «РФ». [Сайты из списка и их поддомены](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/docs/desktop.md#исключения-global) видят ваш обычный внешний IP. Выключить правило можно в разделе «Правила» → «Исключения Global».
+
           [Xray](https://github.com/XTLS/Xray-core/tree/676eaf66f8f0) · [Патчи и сборка](https://github.com/$GH_REPO/tree/$GITHUB_REF_NAME/internal/xray) · [Исходники ProtonVPN Callout](https://github.com/ProtonVPN/win-app/tree/52b9967ae9b196117adce7a52774dc148672b72c/src/ProtonVPN.CalloutDriver) · [Проверка соответствия драйвера и лицензия](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/docs/proton-driver.md)"
