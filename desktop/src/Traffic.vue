@@ -5,6 +5,7 @@ import { ArrowDown, ArrowUp, Info } from 'lucide-vue-next'
 import Choice from './Choice.vue'
 import { api, type Rate } from './api'
 const props = defineProps<{ connected: boolean }>()
+const emit = defineEmits<{ sample: [rate: Rate | null] }>()
 const span = ref(60),
   data = ref<Rate[]>([]),
   failed = ref(false)
@@ -73,6 +74,7 @@ watch(
       try {
         const p = await client.Traffic()
         if (!alive) return
+        emit('sample', p.Generation ? p : null)
         if (failed.value || p.Generation !== data.value.at(-1)?.Generation) data.value = []
         failed.value = false
         if (!p.Generation) return
@@ -80,6 +82,7 @@ watch(
         if (data.value.length > 301) data.value.shift()
       } catch {
         if (alive) {
+          emit('sample', null)
           data.value = []
           failed.value = true
         }

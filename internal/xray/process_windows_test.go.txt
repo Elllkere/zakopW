@@ -25,12 +25,18 @@ func TestZakopWProcessDomain(t *testing.T) {
 	if m.Apply(ctx) {
 		t.Fatal("sniffed name escaped process scope")
 	}
-	m.processScoped = true
+	rule := &RoutingRule{TargetTag: &RoutingRule_Tag{Tag: "global-direct"},
+		Domain: []*geodata.DomainRule{{Value: &geodata.DomainRule_Custom{Custom: &geodata.Domain{Type: geodata.Domain_Full, Value: "example.org"}}}}}
+	global, err := rule.BuildCondition()
+	if err != nil || !global.Apply(ctx) {
+		t.Fatal("global exception did not see the captured hostname", err)
+	}
+	m.useSniffed = true
 	if !m.Apply(ctx) {
 		t.Fatal("missing process domain")
 	}
 	ctx.Content.SetAttribute("zakopw.sniffed", "")
-	if m.Apply(ctx) {
+	if m.Apply(ctx) || global.Apply(ctx) {
 		t.Fatal("matched unknown name")
 	}
 }

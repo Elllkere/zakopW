@@ -218,14 +218,17 @@ try {
     }
     let service = location.hash === '#upgrade' ? 'upgrade' : location.hash === '#portable' ? 'missing' : ''
     if (service) data.State = 'offline'
-    data.Version = '1.3.1'
+    data.RussiaDomains = ['.max.ru', '.oneme.ru', '.gosuslugi.ru', '.okcdn.ru', '.vk.ru', '.vk.com', '.mail.ru']
+    data.Version = '1.4.0'
     data.Edition = service ? 'Portable' : 'Lab'
     const prefs = { AutoStart: false, CloseToTray: true }
     window.runtime = {
+      ClipboardSetText: async (text) => { window.report = text; return true },
       Quit: () => (window.hiddenToTray = true),
       WindowMinimise: () => (window.minimized = true),
       WindowToggleMaximise: () => (window.maximized = !window.maximized),
       EventsOn: (event, fn) => {
+        if (event === 'network-recovery') window.recoveryEvent = fn
         if (event === 'release-checked') window.simulateRelease = fn
         if (event === 'tray-change') {
           window.sessionConnected = () => {
@@ -246,7 +249,7 @@ try {
         App: {
           CheckUpdate: async (force) => {
             window.forcedUpdateCheck = force
-            return window.mockRelease ?? { Status: 'current', Version: '1.3.1' }
+            return window.mockRelease ?? { Status: 'current', Version: '1.4.0' }
           },
           InstallUpdate: async (version) => {
             window.requestedVersion = version
@@ -411,6 +414,9 @@ try {
           WaitPhase: async () => window.testPhase ?? 'service',
           Status: async () => data.State,
           Validate: async () => {},
+          SetGlobalBypass: async (settings) => {
+            data.GlobalBypass = JSON.parse(JSON.stringify(settings))
+          },
           Save: async (r) => {
             if (window.failRuleSave) throw 'Сохранение не удалось'
             data.Rules = JSON.parse(JSON.stringify(r))
@@ -448,6 +454,10 @@ try {
             data.State = action === 'disconnect' ? 'disconnected' : 'connected'
           },
           Browse: async () => 'C:\\Apps\\Player\\Player.exe',
+          DiagnoseNetwork: async () => {
+            window.diagnosticCalls = (window.diagnosticCalls ?? 0) + 1
+            return { NetworkVersion: '1.4.0', TUN: 'ok', Routes: 'ok', Driver: 'ok', Marker: 'ok', LocalDNS: 'timeout', SystemDNS: 'empty' }
+          },
           Traffic: async () => {
             window.trafficCalls++
             const i = Math.min(sample++, 60)
@@ -480,6 +490,10 @@ try {
       ms === 1000
         ? original(() => {
             if (sample < 61) cb()
+            else if (window.extraSamples > 0) {
+              window.extraSamples--
+              cb()
+            }
           }, 5)
         : original(cb, ms)
   })
@@ -679,6 +693,49 @@ try {
   await shot('sites')
   await page.setViewportSize({ width: 1120, height: 744 })
   await shot('sites-wide')
+  await click('Журнал')
+  await click('Сводка')
+  const journal = await page.locator('.view .scroll.panel').innerText()
+  assert.match(journal, /Тест сайта #\d+ · Доступен · Через TUN · HTTP 200/)
+  assert.match(journal, /Ограничение · Вне клиента · HTTP 403/)
+  assert.doesNotMatch(journal, /youtube|claude/i)
+  await shot('journal')
+  const detailed = page.getByRole('switch', { name: 'Расширенный журнал' })
+  assert.equal(await detailed.getAttribute('aria-checked'), 'false')
+  await page.evaluate(() => window.recoveryEvent({ Kind: 'lost', Failure: '' }))
+  assert.doesNotMatch(await page.locator('.journal-list').innerText(), /сетевой выход/)
+  await detailed.click()
+  await page.evaluate(() => {
+    window.recoveryEvent({ Kind: 'reload', Failure: 'Не удалось применить правила DNS в Windows.' })
+    window.recoveryEvent({ Kind: 'connect', Failure: '' })
+  })
+  await page.getByText('Автоматическое подключение · Успешно').waitFor()
+  assert.equal(await detailed.getAttribute('aria-checked'), 'true')
+  assert.equal(await page.evaluate(() => window.diagnosticCalls), undefined)
+  await page.evaluate(() => { window.extraSamples = 10 })
+  await page.getByText(/Сеанс Xray #/).first().waitFor()
+  await page.getByText(/Трафик TUN через прокси/).first().waitFor()
+  await page.evaluate(() => window.go.main.App.Control('reload'))
+  await page.evaluate(() => { window.extraSamples = 1 })
+  await page.getByText(/Новый сеанс Xray #/).first().waitFor()
+  await click('Проверить сеть')
+  await page.getByText('Запрос через DNS клиента · Тайм-аут').waitFor()
+  await page.getByText('Запрос через системный DNS · Нет адресов в ответе').waitFor()
+  await page.getByText(/HTTPS через основное подключение · Успешно/).waitFor()
+  assert.equal(await page.evaluate(() => window.diagnosticCalls), 1)
+  await page.setViewportSize({ width: 940, height: 650 })
+  await shot('journal-details')
+  await click('Скопировать диагностику')
+  const report = await page.evaluate(() => window.report)
+  assert.match(report, /Перезапуск после изменения сети или пробуждения · Проверка не пройдена/)
+  assert.match(report, /Не удалось применить правила DNS в Windows/)
+  assert.match(report, /zakopW 1\.4\.0 · Network 1\.4\.0/)
+  assert.match(report, /Запрос через DNS клиента · Тайм-аут/)
+  assert.doesNotMatch(report, /https?:|\.exe|example\.|Premium|youtube|claude/i)
+  await page.getByRole('status').click()
+  await detailed.click()
+  assert.equal(await button('Проверить сеть').count(), 0)
+  await page.evaluate(() => { delete window.checked })
   await page.setViewportSize({ width: 940, height: 650 })
   await click('Настройки')
   await checkDNSAlignment()
@@ -820,11 +877,34 @@ try {
     await page.getByRole('status').click()
     await click('Правила')
     const notice = page.locator('.rules > small[data-rule-notice]')
+    const extraWidth = await page.locator('.rules .toolbar .tabs').evaluate((tabs) => {
+      const last = tabs.lastElementChild.getBoundingClientRect()
+      return tabs.getBoundingClientRect().right - last.right - parseFloat(getComputedStyle(tabs).paddingRight)
+    })
+    assert.ok(Math.abs(extraWidth) < 1, 'Rule tabs should end at the last button')
     assert.ok(await notice.isVisible())
-    assert.match(
-      await notice.innerText(),
-      mode === 'global' ? /В выборочном режиме/ : /При применении правил/,
-    )
+    assert.match(await notice.innerText(), /При применении правил/)
+    if (mode === 'global') {
+      const fixed = page.locator('[data-russia]')
+      const toggle = fixed.getByRole('switch')
+      assert.equal(await fixed.locator('button').count(), 1)
+      assert.equal(await toggle.getAttribute('aria-checked'), 'true')
+      await toggle.click()
+      assert.equal(await toggle.getAttribute('aria-checked'), 'false')
+      await click('Добавить правило')
+      await page.locator('dialog input').fill('Direct test')
+      await page.locator('#domains').fill('domain:example.org')
+      assert.equal(await button('Действие').count(), 0)
+      await page.locator('dialog .primary').click()
+      await page.locator('dialog').waitFor({ state: 'hidden' })
+      assert.match(await page.locator('.ruleName b').first().innerText(), /^РФ/)
+      assert.match(await fixed.innerText(), /\.max\.ru, \.oneme\.ru, \.gosuslugi\.ru, \.okcdn\.ru, \.vk\.ru, \.vk\.com, \.mail\.ru/)
+      assert.equal(await page.locator('.ruleName b').last().innerText(), 'Direct test')
+      assert.equal(await button('Выше').first().isDisabled(), true)
+      assert.equal(await toggle.getAttribute('aria-checked'), 'false')
+      await toggle.click()
+      await shot('global-rules')
+    }
     if (mode === 'selective') await shot('rules-dark')
     await click('Обзор')
   }
@@ -880,6 +960,8 @@ try {
   assert.equal(await page.evaluate(async () => (await window.go.main.App.Load()).Rules[0].connection), '1')
   assert.match(await page.locator('.rule-target').first().innerText(), /Premium 01/)
   assert.equal(await page.locator('.rule-target img').first().getAttribute('src'), mainFlag)
+  await click('Журнал')
+  await page.getByText(/Правило 1 · Прокси · EXE/).first().waitFor()
   await click('Настройки')
   await advanced.click()
   await click('Правила')
@@ -1206,6 +1288,8 @@ try {
   }
   await click('Log')
   await page.getByText('Interface started').waitFor()
+  await click('Summary')
+  await page.getByText(/Selective · DNS/).first().waitFor()
   await click('Overview')
   await page.getByText('No connection selected').waitFor()
   await page.reload()
@@ -1274,7 +1358,7 @@ try {
     await page.locator('.hero p').filter({ hasText: text }).waitFor()
   }
   const headerUpdate = page.locator('header [data-header-update]')
-  await page.evaluate(() => window.simulateRelease({ Status: 'available', Version: '1.3.2' }))
+  await page.evaluate(() => window.simulateRelease({ Status: 'available', Version: '1.4.2' }))
   assert.equal(await headerUpdate.count(), 0)
   await page.goto(new URL('./ui/dist/index.html#portable', import.meta.url).href)
   await page.reload()
@@ -1282,21 +1366,21 @@ try {
   await shot('idle-dark')
   assert.equal(await page.evaluate(() => window.forcedUpdateCheck), false)
   assert.equal(await headerUpdate.count(), 0)
-  await page.evaluate(() => window.simulateRelease({ Status: 'available', Version: '1.3.2' }))
+  await page.evaluate(() => window.simulateRelease({ Status: 'available', Version: '1.4.2' }))
   await page.locator('header [data-header-update] + [aria-label="Reload"]').waitFor()
-  await button('Обновить zakopW · v1.3.2').click()
-  await page.locator('dialog').getByText('Обновить v1.3.2', { exact: true }).waitFor()
+  await button('Обновить zakopW · v1.4.2').click()
+  await page.locator('dialog').getByText('Обновить v1.4.2', { exact: true }).waitFor()
   assert.equal(await page.evaluate(() => window.requestedVersion), undefined)
-  await page.evaluate(() => window.simulateRelease({ Status: 'available', Version: '1.3.1' }))
+  await page.evaluate(() => window.simulateRelease({ Status: 'available', Version: '1.4.1' }))
   await page.locator('dialog .primary').click()
   await page.locator('dialog [role=alert]').filter({ hasText: 'проверить пакет' }).waitFor()
-  assert.equal(await page.evaluate(() => window.requestedVersion), '1.3.2')
+  assert.equal(await page.evaluate(() => window.requestedVersion), '1.4.2')
   await page.keyboard.press('Escape')
-  await page.evaluate(() => window.simulateRelease({ Status: 'failed', Version: '1.3.1' }))
-  await button('Обновить zakopW · v1.3.1').waitFor()
+  await page.evaluate(() => window.simulateRelease({ Status: 'failed', Version: '1.4.1' }))
+  await button('Обновить zakopW · v1.4.1').waitFor()
   await page.evaluate(() => {
     delete window.requestedVersion
-    window.simulateRelease({ Status: 'current', Version: '1.3.1' })
+    window.simulateRelease({ Status: 'current', Version: '1.4.0' })
   })
   await headerUpdate.waitFor({ state: 'detached' })
   await click('Подключения')
@@ -1318,13 +1402,13 @@ try {
   await click('Открыть настройки')
   await page.locator('[data-setup]').waitFor()
   await page.locator('[data-app-update]').filter({ hasText: 'актуальная версия' }).waitFor()
-  await page.evaluate(() => (window.mockRelease = { Status: 'available', Version: '1.3.2' }))
+  await page.evaluate(() => (window.mockRelease = { Status: 'available', Version: '1.4.2' }))
   await page.locator('[data-check-update]').click()
   await page.locator('[data-install-update]').click()
   assert.equal(await page.evaluate(() => window.forcedUpdateCheck), true)
   await page.locator('dialog .primary').click()
   await page.locator('dialog [role=alert]').filter({ hasText: 'проверить пакет' }).waitFor()
-  assert.equal(await page.evaluate(() => window.requestedVersion), '1.3.2')
+  assert.equal(await page.evaluate(() => window.requestedVersion), '1.4.2')
   await page.keyboard.press('Escape')
   await shot('portable')
   await page.locator('[data-setup]').click()

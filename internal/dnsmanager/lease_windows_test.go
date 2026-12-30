@@ -107,6 +107,20 @@ func TestChangedRuleIsPreserved(t *testing.T) {
 	}
 }
 
+func TestSplitVPNPolicy(t *testing.T) {
+	foreign := rule{id: "work", name: ".office.example", server: "10.40.0.53"}
+	for _, request := range []string{`[]`, `["media.example"]`, `["."]`} {
+		t.Run(request, func(t *testing.T) {
+			db := &memoryDB{rows: []rule{foreign}, policies: []rule{foreign}}
+			var out strings.Builder
+			err := runLease(db, "test", "", strings.NewReader(request), &out, func() bool { return true }, true)
+			if err == nil || out.Len() != 0 || db.added+db.removed+db.flushes != 0 || !slices.Equal(db.rows, []rule{foreign}) {
+				t.Fatal("unexpected changes with pre-existing split DNS policy", err)
+			}
+		})
+	}
+}
+
 func TestWindowsUpdateDNS(t *testing.T) {
 	base := []rule{
 		{id: "a", name: "fe3cr.delivery.mp.microsoft.com", server: "162.159.36.2"},

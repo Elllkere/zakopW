@@ -271,6 +271,28 @@ func (t Table) current(p netip.Prefix) (*ip.MibIPforwardRow2, error) {
 	}
 	return r, nil
 }
+
+// CheckInstalled is a read-only snapshot. Check alone also accepts routes
+// that are about to be added during activation.
+func (t Table) CheckInstalled(ps policy.Prefixes) error {
+	if !t.dual {
+		return t.CheckGlobal()
+	}
+	want := t.Managed(ps)
+	owned := make(map[netip.Prefix]bool, len(want))
+	for _, p := range want {
+		row, err := t.current(p)
+		if err != nil {
+			return err
+		}
+		if row.ValidLifetime == 0 {
+			return fmt.Errorf("expired route")
+		}
+		owned[p] = true
+	}
+	return t.Check(want, owned)
+}
+
 func (t Table) Renew(p netip.Prefix) error {
 	r, err := t.current(p)
 	if err != nil {

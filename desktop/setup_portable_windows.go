@@ -32,6 +32,16 @@ func ownerSID() string {
 }
 
 func installedNetwork(owner string) (state, product string) {
+	return inspectNetwork(owner, nil)
+}
+
+func networkPackageVersion() string {
+	var version string
+	inspectNetwork(ownerSID(), &version)
+	return version
+}
+
+func inspectNetwork(owner string, packageVersion *string) (state, product string) {
 	const flags = registry.QUERY_VALUE | registry.WOW64_64KEY
 	svc, se := registry.OpenKey(registry.LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Services\\"+desk.ServiceName, flags)
 	if se == nil {
@@ -63,6 +73,9 @@ func installedNetwork(owner string) (state, product string) {
 	if errors.Is(err, registry.ErrNotExist) {
 		version = "0.19.0"
 	} // First v3 release
+	if _, ok := versionNumber(version); ok && packageVersion != nil {
+		*packageVersion = version
+	}
 	return serviceCompatibility(version), product
 }
 

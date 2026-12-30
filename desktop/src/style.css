@@ -780,6 +780,28 @@ header i {
   gap: 13px;
   overflow-wrap: anywhere;
 }
+.journal-tools {
+  gap: 14px;
+}
+.journal-tools small {
+  display: block;
+  margin-top: 4px;
+  line-height: 1.45;
+}
+.journal-tools .secondary,
+.journal-list .item > small {
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.journal-list .item {
+  padding: 13px 18px;
+  line-height: 1.5;
+  user-select: text;
+}
+.journal-list svg {
+  flex-shrink: 0;
+}
 .item + .item {
   border-top: 1px solid var(--line);
 }
@@ -1202,6 +1224,20 @@ textarea {
 }
 .editor .end {
   margin-top: 0;
+}
+.global-hint {
+  padding: 14px 18px;
+  line-height: 1.5;
+}
+.rule[data-russia] .ruleName {
+  display: flex;
+}
+.ruleTop > .badge {
+  place-self: end start;
+  margin-bottom: 8px;
+}
+.rules .toolbar .tabs {
+  width: fit-content;
 }
 .rules .toolbar small {
   margin-top: 3px;

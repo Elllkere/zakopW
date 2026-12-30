@@ -25,6 +25,7 @@ type App struct {
 	updating                                         atomic.Bool
 	upgradePending                                   bool
 	siteChecks                                       atomic.Int32
+	diagnosing                                       atomic.Bool
 	locating                                         atomic.Bool
 	probes                                           probeState
 	ctx                                              context.Context
@@ -44,12 +45,15 @@ type App struct {
 }
 type Rules []policy.Rule
 type routing struct {
-	AdvancedMode bool               `json:"advanced_mode,omitempty"`
-	LAN          policy.LANProxy    `json:"lan,omitzero"`
-	Mode         string             `json:"mode"`
-	DNS          policy.DNSSettings `json:"dns,omitzero"`
+	GlobalBypass policy.GlobalBypass `json:"global_bypass,omitzero"`
+	AdvancedMode bool                `json:"advanced_mode,omitempty"`
+	LAN          policy.LANProxy     `json:"lan,omitzero"`
+	Mode         string              `json:"mode"`
+	DNS          policy.DNSSettings  `json:"dns,omitzero"`
 }
 type Snapshot struct {
+	RussiaDomains  []string
+	GlobalBypass   policy.GlobalBypass
 	AdvancedMode   bool
 	LAN            policy.LANProxy
 	Version        string
@@ -97,6 +101,7 @@ func (a *App) readRules(opts *routing) (Rules, error) {
 		return nil, invalidMode
 	}
 	if opts != nil {
+		opts.GlobalBypass = cfg.GlobalBypass
 		opts.AdvancedMode = cfg.AdvancedMode
 		opts.LAN = cfg.LAN
 		opts.DNS = cfg.DNS
@@ -144,6 +149,8 @@ func (a *App) Load() (Snapshot, error) {
 		return s, e
 	}
 	s.Mode, s.DNS, s.LAN = opts.Mode, opts.DNS, opts.LAN
+	s.RussiaDomains = policy.RussiaDomains()
+	s.GlobalBypass = opts.GlobalBypass
 	s.AdvancedMode = opts.AdvancedMode
 	if s.Entries, s.Groups, e = a.catalogView(); e != nil {
 		return s, e
@@ -193,6 +200,7 @@ func (a *App) apply(action string, removing map[string]bool) (string, error) {
 		if err != nil {
 			return nil, err
 		}
+		activation.SetGlobalBypass(opts.GlobalBypass)
 		activation.LAN, activation.DNS = opts.LAN.Active(), opts.DNS.Active()
 		return activation, nil
 	})
@@ -253,6 +261,16 @@ func (a *App) controlWithoutLocked(action string, removing map[string]bool) erro
 	if state == desk.Offline {
 		return unavailable
 	}
+	if e == nil {
+		return nil
+	}
+	return activationFailure{activationMessage(e)}
+}
+
+// Only fixed messages from the stage table may enter automatic recovery events.
+type activationFailure struct{ error }
+
+func activationMessage(e error) error {
 	switch e {
 	case desk.ErrUplink:
 		return errors.New("Не найден DNS-сервер активного адаптера.")
@@ -291,10 +309,7 @@ func (a *App) controlWithoutLocked(action string, removing map[string]bool) erro
 	case driver.Unverified:
 		return errors.New("Не удалось проверить драйвер WFP. Подключение отменено.")
 	}
-	if e != nil {
-		return errors.New("Клиент отклонил команду. Проверьте подключение и пути к приложениям.")
-	}
-	return nil
+	return errors.New("Клиент отклонил команду. Проверьте подключение и пути к приложениям.")
 }
 
 var unavailable = errors.New("Сетевой клиент недоступен. Проверьте службу zakopW Network.")
@@ -484,6 +499,9 @@ func (a *App) store(r Rules) error { return a.storeProfile(routing{Mode: "select
 var invalidMode = errors.New("Неизвестный режим работы.")
 
 func (a *App) storeProfile(opts routing, r Rules) error {
+	if err := opts.GlobalBypass.Validate(netip.MustParseAddrPort("192.0.0.8:443"), netip.MustParseAddr("192.0.0.8")); err != nil {
+		return err
+	}
 	if err := opts.LAN.Validate(); err != nil {
 		return err
 	}
@@ -545,6 +563,9 @@ func (a *App) Traffic() (desk.Rate, error) { return desk.Traffic() }
 func (a *App) SetMode(mode string) error {
 	return a.changeRouting(func(opts *routing) { opts.Mode = mode })
 }
+func (a *App) SetGlobalBypass(settings policy.GlobalBypass) error {
+	return a.changeRouting(func(opts *routing) { opts.GlobalBypass = settings })
+}
 func (a *App) SetAdvancedMode(enabled bool) error {
 	return a.changeRouting(func(opts *routing) { opts.AdvancedMode = enabled })
 }
@@ -575,12 +596,13 @@ func (a *App) changeRouting(edit func(*routing)) error {
 // Called under a.mu. Imports and live changes share the same restart and rollback.
 func (a *App) commitRouting(previous routing, old Rules, opts routing, r Rules, rulesChanged bool) error {
 	bindingsChanged := opts.AdvancedMode != previous.AdvancedMode
-	if !rulesChanged && !bindingsChanged && opts.Mode == previous.Mode && opts.DNS.Equal(previous.DNS) && opts.LAN == previous.LAN {
+	if !rulesChanged && !bindingsChanged && reflect.DeepEqual(opts.GlobalBypass, previous.GlobalBypass) && opts.Mode == previous.Mode && opts.DNS.Equal(previous.DNS) && opts.LAN == previous.LAN {
 		return nil
 	}
 	activeChanged := (rulesChanged || bindingsChanged) && opts.Mode == "selective" &&
 		!reflect.DeepEqual(policy.RoutingRules(old, previous.AdvancedMode), policy.RoutingRules(r, opts.AdvancedMode))
-	restart := activeChanged || opts.Mode != previous.Mode ||
+	globalChanged := opts.Mode == "global" && !reflect.DeepEqual(opts.GlobalBypass.Active(), previous.GlobalBypass.Active())
+	restart := globalChanged || activeChanged || opts.Mode != previous.Mode ||
 		!opts.DNS.Active().Equal(previous.DNS.Active()) || opts.LAN.Active() != previous.LAN.Active()
 	connected := restart && a.Status() == "connected"
 	if err := a.storeProfile(opts, r); err != nil {

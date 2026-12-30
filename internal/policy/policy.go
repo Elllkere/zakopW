@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	Local4  = "172.31.254.1/30"
-	Local6  = "fd73:616b:6f70::1/126"
+	Local4 = "172.31.254.1/30"
+	Local6 = "fd73:616b:6f70::1/126"
 	// Windows and router pools must not overlap. RouterFake4 is for explicit legacy profiles.
 	Fake4       = "192.0.2.0/24"
 	RouterFake4 = "198.18.0.0/15"
@@ -29,6 +29,7 @@ func (c Config) FakeRange4() string {
 }
 
 type Config struct {
+	GlobalBypass GlobalBypass   `json:"global_bypass,omitzero"`
 	AdvancedMode bool           `json:"advanced_mode,omitempty"`
 	LAN          LANProxy       `json:"lan,omitzero"`
 	DNS          DNSSettings    `json:"dns,omitzero"`
@@ -193,6 +194,12 @@ func Compile(c Config) (Plan, error) {
 				return p, fmt.Errorf("reserved endpoint %v", ip)
 			}
 		}
+	}
+	if c.Mode == "global" {
+		if err := c.GlobalBypass.Validate(c.Server, c.Resolver); err != nil {
+			return p, err
+		}
+		c.GlobalBypass = c.GlobalBypass.Active()
 	}
 	if c.Mode == "global" && (len(c.Prefixes)+len(c.Domains) > 0 || c.WFP()) {
 		return p, fmt.Errorf("global does not accept selective rules")

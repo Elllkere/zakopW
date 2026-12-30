@@ -112,6 +112,10 @@ export type DNS = {
 export type Mode = 'selective' | 'global'
 export type State = 'waiting' | 'offline' | 'connected' | 'disconnected'
 export type Rate = { Generation: number; Down: number; Up: number }
+export type NetworkReport = { NetworkVersion: string } & Record<
+  'TUN' | 'Routes' | 'Driver' | 'Marker' | 'LocalDNS' | 'SystemDNS',
+  '' | 'ok' | 'timeout' | 'failed' | 'empty' | 'unexpected' | 'fake' | 'unknown'
+>
 export type SiteResult = {
   State: 'ok' | 'failed' | 'timeout' | 'dns' | 'restricted' | 'limited' | 'redirect'
   Status: number
@@ -123,7 +127,9 @@ export type Preferences = {
   AutoStart: boolean
   CloseToTray: boolean
 }
+export type GlobalBypass = { russiaDisabled?: boolean; rules?: Rules }
 export type SettingsFile = {
+  global_bypass?: GlobalBypass
   format: string
   domain_syntax: string
   mode: Mode
@@ -197,6 +203,8 @@ type Desktop = {
     LAN: LANProxy
     DNS: DNS
     Mode: Mode
+    RussiaDomains: string[]
+    GlobalBypass: GlobalBypass
     AdvancedMode: boolean
     Rules: Rules
     Entries: Entry[]
@@ -205,19 +213,26 @@ type Desktop = {
   }>
   Browse(language: string): Promise<string>
   Validate(rules: Rules): Promise<void>
+  SetGlobalBypass(settings: GlobalBypass): Promise<void>
   Save(rules: Rules): Promise<void>
   Catalog(action: string, name: string, value: string): Promise<void>
   Control(action: string): Promise<void>
   WaitPhase?(): Promise<string>
   Status(): Promise<State>
   Traffic(): Promise<Rate>
+  DiagnoseNetwork(): Promise<NetworkReport>
 }
-type RuntimeEvents = { 'tray-change': string; 'release-checked': ReleaseInfo }
+type RuntimeEvents = {
+  'tray-change': string
+  'release-checked': ReleaseInfo
+  'network-recovery': { Kind: 'lost' | 'connect' | 'reload'; Failure: string }
+}
 declare global {
   interface Window {
     go?: { main: { App: Desktop } }
     runtime?: {
       WindowMinimise(): void
+      ClipboardSetText(text: string): Promise<boolean>
       WindowToggleMaximise(): void
       EventsOn?<K extends keyof RuntimeEvents>(name: K, handler: (data: RuntimeEvents[K]) => void): () => void
       Quit(): void

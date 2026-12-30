@@ -28,12 +28,14 @@ const maxActivation = 2 << 20
 // The service never opens the user's database or accepts an executable,
 // a configuration filename, a raw xray object or a subscription URL.
 type Activation struct {
-	LAN         policy.LANProxy    `json:",omitzero"`
-	DNS         policy.DNSSettings `json:",omitzero"`
-	Mode        string             `json:",omitempty"`
-	Server      profiles.Server
-	Rules       []policy.Rule
-	Connections map[string]profiles.Server `json:",omitempty"`
+	RussiaDomains []string            `json:",omitzero"`
+	GlobalBypass  policy.GlobalBypass `json:",omitzero"`
+	LAN           policy.LANProxy     `json:",omitzero"`
+	DNS           policy.DNSSettings  `json:",omitzero"`
+	Mode          string              `json:",omitempty"`
+	Server        profiles.Server
+	Rules         []policy.Rule
+	Connections   map[string]profiles.Server `json:",omitempty"`
 }
 
 func CatalogActivation(path, mode string, rules []policy.Rule, advanced bool) (*Activation, error) {
@@ -127,11 +129,25 @@ func dialService(ctx context.Context, pid uint32) (net.Conn, error) {
 	return c, nil
 }
 
+func (a *Activation) SetGlobalBypass(g policy.GlobalBypass) {
+	if a.Mode == "global" {
+		a.GlobalBypass = g.Active()
+		if !g.RussiaDisabled {
+			a.RussiaDomains = policy.RussiaDomains()
+		} else {
+			a.RussiaDomains = nil
+		}
+	}
+}
+
 func (a *Activation) ValidMode() bool {
 	if a == nil || a.Rules == nil || !a.DNS.Valid() || a.LAN.Validate() != nil {
 		return false
 	}
-	return a.Mode == "" || a.Mode == "selective" || (a.Mode == "global" && len(a.Rules) == 0)
+	if a.Mode == "global" {
+		return len(a.Rules) == 0 && len(a.GlobalBypass.Rules) <= 512 && len(a.RussiaDomains) <= 512
+	}
+	return (a.Mode == "" || a.Mode == "selective") && !a.GlobalBypass.RussiaDisabled && len(a.GlobalBypass.Rules) == 0 && a.RussiaDomains == nil
 }
 
 func encodeActivation(a *Activation) ([]byte, error) {

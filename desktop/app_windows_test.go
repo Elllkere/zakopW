@@ -21,6 +21,54 @@ func init() {
 	}
 }
 
+func TestGlobalBypassStorage(t *testing.T) {
+	a := &App{ctx: t.Context(), root: t.TempDir()}
+	settings := policy.GlobalBypass{RussiaDisabled: true, Rules: Rules{{Name: "one", Action: "direct", Domains: []string{"domain:example.org"}}}}
+	if err := a.SetGlobalBypass(settings); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Save(Rules{{Action: "block", Domains: []string{"test"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetMode("global"); err != nil {
+		t.Fatal(err)
+	}
+	f, err := a.settingsFile("ru", false, false)
+	if err != nil || f.GlobalBypass == nil || !f.GlobalBypass.RussiaDisabled || len(f.GlobalBypass.Rules) != 1 || len(f.Rules) != 1 {
+		t.Fatal("lost rules", err)
+	}
+	if err := a.SetGlobalBypass(policy.GlobalBypass{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.ApplySettings(f, false); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := desk.ReadRouting(desk.Rules(a.root))
+	if err != nil || !cfg.GlobalBypass.RussiaDisabled || len(cfg.GlobalBypass.Rules) != 1 || cfg.Rules[0].Action != "block" {
+		t.Fatal("import", err)
+	}
+	cfg.GlobalBypass.RussiaDisabled = false
+	if err := a.SetGlobalBypass(cfg.GlobalBypass); err != nil {
+		t.Fatal(err)
+	}
+	f, err = a.settingsFile("ru", false, false)
+	file, readErr := os.ReadFile(desk.Rules(a.root))
+	export, marshalErr := json.Marshal(f)
+	if err != nil || readErr != nil || marshalErr != nil {
+		t.Fatal("read settings")
+	}
+	for _, domain := range policy.RussiaDomains() {
+		if strings.Contains(string(file), domain) || strings.Contains(string(export), domain) {
+			t.Fatal("stored a stale copy")
+		}
+	}
+	activation := desk.Activation{Mode: "global"}
+	activation.SetGlobalBypass(*f.GlobalBypass)
+	if strings.Join(activation.RussiaDomains, ",") != strings.Join(policy.RussiaDomains(), ",") {
+		t.Fatal("missing desktop list")
+	}
+}
+
 func TestHostControllerIsolation(t *testing.T) {
 	if desk.Guest() {
 		t.Skip("guest integration tests use the lab controller")
@@ -34,6 +82,9 @@ func TestHostControllerIsolation(t *testing.T) {
 	}
 	if _, err := a.CheckConnection("unused", "https"); err == nil {
 		t.Fatal("host core available to a test")
+	}
+	if report, err := a.DiagnoseNetwork(); err == nil || report != (NetworkReport{}) {
+		t.Fatal("host diagnostics available to a test")
 	}
 	if state, err := desk.Send("status"); state != desk.Offline || err == nil {
 		t.Fatal("service dispatch was not disabled")

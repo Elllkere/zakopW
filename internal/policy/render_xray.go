@@ -80,6 +80,11 @@ func (p Plan) XrayCore(dnsPort int, ordered bool) (Object, error) {
 			// A confirmed router address uses the fakedns sniff result
 			// even without a local pool. ipsExcluded limits it to 198.18/15.
 			sniff = append(sniff, "fakedns")
+			if rows := p.GlobalBypass.routes(); len(rows) != 0 {
+				rules = append(rules, rows...)
+				out = append(out, obj{"tag": "global-direct", "protocol": "freedom",
+					"streamSettings": obj{"sockopt": obj{"domainStrategy": "ForceIP"}}})
+			}
 		}
 		if p.IPv4OnlyUplink {
 			dns["queryStrategy"] = "UseIPv4"

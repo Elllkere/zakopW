@@ -66,7 +66,10 @@ func (a *App) monitor(ctx context.Context) {
 			return
 		case <-ticker.C:
 			waiting := a.WaitPhase() != ""
-			a.monitorOnce(ctx)
+			event := a.monitorOnce(ctx)
+			if event.Kind != "" && ctx.Err() == nil {
+				runtime.EventsEmit(a.ctx, "network-recovery", event)
+			}
 			if waiting != (a.WaitPhase() != "") && ctx.Err() == nil {
 				runtime.EventsEmit(a.ctx, "tray-change", "")
 			}
@@ -81,7 +84,25 @@ func (a *App) monitorInterval() time.Duration {
 	}
 	return 2 * time.Second
 }
-func (a *App) monitorOnce(ctx context.Context) {
+
+type recoveryEvent struct {
+	Kind, Failure string
+}
+
+func recoveryFailure(err error) string {
+	if err == nil {
+		return ""
+	}
+	if stage, ok := err.(activationFailure); ok {
+		return stage.Error()
+	}
+	if err == unavailable {
+		return unavailable.Error()
+	}
+	return activationMessage(err).Error()
+}
+
+func (a *App) monitorOnce(ctx context.Context) (event recoveryEvent) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if !a.wanted.Load() && !a.exiting.Load() && !time.Now().Before(a.nextCheck) {
@@ -97,6 +118,9 @@ func (a *App) monitorOnce(ctx context.Context) {
 		}
 		path := networkPath()
 		now := time.Now()
+		if path == "" && !a.recovery.wake && a.recovery.path != "" {
+			event.Kind = "lost"
+		}
 		cmd := a.recovery.next(now, state, path)
 		switch {
 		case state == "connected":
@@ -123,7 +147,9 @@ func (a *App) monitorOnce(ctx context.Context) {
 				}
 			}
 			a.waitPhase.Store("starting")
+			event.Kind = cmd
 			err := a.controlLocked(cmd)
+			event.Failure = recoveryFailure(err)
 			if err == nil {
 				a.waitPhase.Store("")
 			} else {
@@ -132,6 +158,7 @@ func (a *App) monitorOnce(ctx context.Context) {
 			a.recovery.result(time.Now(), err == nil)
 		}
 	}
+	return event
 }
 func (a *App) syncConnectedIcon() {
 	var opts routing

@@ -1,12 +1,33 @@
 package main
 
 import (
+	"errors"
 	"testing"
 	"time"
 	"unsafe"
 
 	"zakopw/internal/desk"
 )
+
+func TestSplitVPNRecovery(t *testing.T) {
+	now := time.Unix(1000, 0)
+	p := recoveryPlan{path: "home", candidate: "home"}
+	if p.next(now, "connected", "home") != "" {
+		t.Fatal("an unrelated split route must not trigger a restart")
+	}
+	if p.next(now, "connected", "new-dns") != "" || p.next(now.Add(2*time.Second), "connected", "new-dns") != "reload" {
+		t.Fatal("expected a reload only after the new DNS path stabilizes")
+	}
+	p.result(now, false)
+	if p.next(now, "disconnected", "new-dns") != "" || p.next(p.retry, "disconnected", "new-dns") != "connect" {
+		t.Fatal("failed reload did not back off and reconnect")
+	}
+	if recoveryFailure(nil) != "" || recoveryFailure(activationFailure{activationMessage(desk.ErrDNSRules)}) != "Не удалось применить правила DNS в Windows." ||
+		recoveryFailure(activationFailure{activationMessage(desk.ErrRoutes)}) != "Не удалось настроить маршруты TUN." ||
+		recoveryFailure(errors.New("private details")) != "Клиент отклонил команду. Проверьте подключение и пути к приложениям." {
+		t.Fatal("recovery event did not preserve fixed stage messages")
+	}
+}
 
 func TestRecoveryPlan(t *testing.T) {
 	var p recoveryPlan

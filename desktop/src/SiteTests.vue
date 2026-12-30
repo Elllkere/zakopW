@@ -28,6 +28,7 @@ import claude from './brands/claude.svg'
 import netflix from './brands/netflix.svg'
 import { defaults, readSites, siteKey, validIcon, publicURL, type Website } from './sites'
 const props = defineProps<{ session: string }>()
+const emit = defineEmits<{ tested: [position: number, result: SiteResult] }>()
 const symbols: Record<string, { color: string; icon?: typeof Play; logo?: string }> = {
   youtube: { icon: Play, color: '#ee515b' },
   discord: { logo: discord, color: '#7982ef' },
@@ -134,18 +135,22 @@ watch(
 async function test(id: string) {
   if (!api || running.value.includes(id) || running.value.length >= 3) return
   const token = revision
+  const site = sites.value.find((s) => s.id === id)
+  if (!site) return
   running.value.push(id)
+  let result: SiteResult
   try {
-    const site = sites.value.find((s) => s.id === id)!
     const predefined = defaults.find((s) => s.url === site.url)
-    const result = predefined ? await api.CheckSite(predefined.id) : await api.CheckWebsite(site.url)
-    if (token === revision) results.value[id] = { ...result, date: new Date() }
+    result = predefined ? await api.CheckSite(predefined.id) : await api.CheckWebsite(site.url)
   } catch {
-    if (token === revision)
-      results.value[id] = { State: 'failed', Path: '', Country: '', Status: 0, Millis: 0, date: new Date() }
+    result = { State: 'failed', Path: '', Country: '', Status: 0, Millis: 0 }
   } finally {
     running.value = running.value.filter((k) => k !== id)
   }
+  const position = sites.value.indexOf(site)
+  if (token !== revision || position < 0) return
+  results.value[id] = { ...result, date: new Date() }
+  emit('tested', position + 1, result)
 }
 async function testAll() {
   if (batch.value || running.value.length) return

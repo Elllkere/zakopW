@@ -38,6 +38,7 @@ func profilePlan(ctx context.Context, rules, catalog string, resolver netip.Addr
 			resolver = cfg.Resolver
 		}
 		a.LAN, a.DNS = cfg.LAN.Active(), cfg.DNS.Active()
+		a.SetGlobalBypass(cfg.GlobalBypass)
 		return servicePlanFor(ctx, a, resolver)
 	}
 	server, err := profiles.Active(catalog)

@@ -169,6 +169,11 @@ func servicePlanFor(ctx context.Context, a *desk.Activation, dns netip.Addr) (po
 		cfg := policy.Config{LAN: a.LAN, DNS: a.DNS, Mode: "selective", Resolver: dns, Server: ep, Rules: a.Rules, DomainSyntax: policy.DomainSyntax}
 		if a.Mode == "global" {
 			cfg.Mode, cfg.Rules = "global", nil
+			bypass, err := a.GlobalBypass.WithRussiaDomains(a.RussiaDomains)
+			if err != nil {
+				return policy.Plan{}, err
+			}
+			cfg.GlobalBypass = bypass
 		}
 		p, e := policy.Compile(cfg)
 		if e != nil {

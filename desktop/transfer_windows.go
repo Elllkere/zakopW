@@ -19,14 +19,15 @@ import (
 // A portable file is a whitelist. It never contains the connection catalog,
 // subscription URLs, network adapter state or the local DPAPI envelope.
 type SettingsFile struct {
-	Format      string              `json:"format"`
-	Syntax      string              `json:"domain_syntax"`
-	Language    string              `json:"language"`
-	Dark        bool                `json:"dark"`
-	Mode        string              `json:"mode"`
-	Rules       Rules               `json:"rules"`
-	DNS         *policy.DNSSettings `json:"dns,omitempty"`
-	Preferences *Preferences        `json:"preferences"`
+	GlobalBypass *policy.GlobalBypass `json:"global_bypass,omitempty"`
+	Format       string               `json:"format"`
+	Syntax       string               `json:"domain_syntax"`
+	Language     string               `json:"language"`
+	Dark         bool                 `json:"dark"`
+	Mode         string               `json:"mode"`
+	Rules        Rules                `json:"rules"`
+	DNS          *policy.DNSSettings  `json:"dns,omitempty"`
+	Preferences  *Preferences         `json:"preferences"`
 }
 
 const settingsFormat = "zakopW-settings-v1"
@@ -52,7 +53,7 @@ func (a *App) settingsFile(lang string, dark, includeCustom bool) (SettingsFile,
 		return SettingsFile{}, err
 	}
 	prefs := a.Preferences()
-	f := SettingsFile{Format: settingsFormat, Syntax: policy.DomainSyntax, Language: lang, Dark: dark, Preferences: &prefs, Rules: rules, Mode: opts.Mode}
+	f := SettingsFile{GlobalBypass: &opts.GlobalBypass, Format: settingsFormat, Syntax: policy.DomainSyntax, Language: lang, Dark: dark, Preferences: &prefs, Rules: rules, Mode: opts.Mode}
 	if len(opts.DNS.Custom) == 0 || includeCustom {
 		f.DNS = &opts.DNS
 	}
@@ -190,6 +191,9 @@ func (a *App) ApplySettings(f SettingsFile, withPreferences bool) error {
 	}
 	opts := previous
 	opts.Mode = f.Mode
+	if f.GlobalBypass != nil {
+		opts.GlobalBypass = *f.GlobalBypass
+	}
 	if f.DNS != nil {
 		opts.DNS = *f.DNS
 	}

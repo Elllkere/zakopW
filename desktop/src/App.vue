@@ -2,12 +2,13 @@
 import type { CheckResult } from './api'
 import { vSmoothDialog } from './smoothDialog'
 import { motionMode, motionModes } from './motion'
-import { appError, language, t, setLanguage, translateError } from './i18n'
+import { appError, isKnownError, language, t, setLanguage, translateError } from './i18n'
 import { computed, reactive, ref, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import {
   Activity,
   Waves,
   ClipboardPaste,
+  Copy,
   PackagePlus,
   PackageMinus,
   FileDown,
@@ -78,6 +79,9 @@ import {
   type Rule,
   type Action,
   type State,
+  type SiteResult,
+  type NetworkReport,
+  type Rate,
   type Entry,
   type ConnectionGroup,
   type ConnectionFields,
@@ -377,6 +381,14 @@ function removeProvider() {
 const nextMode = ref<Mode>('selective')
 const globalMode = computed(() => mode.value === 'global')
 const rules = ref<Rules>([])
+const globalRules = ref<Rules>([])
+const russiaDisabled = ref(false)
+const russiaDomains = ref<string[]>([])
+const editGlobal = ref(false)
+const shownRules = computed(() => editGlobal.value ? globalRules.value : rules.value)
+function toggleRussia() {
+  return perform(() => api!.SetGlobalBypass({ russiaDisabled: !russiaDisabled.value, rules: globalRules.value }), 'saved')
+}
 const activeRules = computed(() => rules.value.filter((r) => !r.disabled))
 const query = ref(''),
   dialog = ref(''),
@@ -388,13 +400,19 @@ const name = ref(''),
   input = ref(''),
   visible = ref(false),
   index = ref(-1)
-type Message = keyof typeof t.value | { error: string } | { refreshed: number; total: number }
+type LogPart = keyof typeof t.value | { value: string | number; label?: keyof typeof t.value }
+type Message = keyof typeof t.value | { error: string } | { refreshed: number; total: number } | { parts: LogPart[] }
 function errorMessage(reason: unknown, fallback: Message = 'failed'): Message {
   const error = appError(reason)
   return error ? { error } : fallback
 }
 function messageText(msg: Message) {
   if (typeof msg === 'string') return t.value[msg]
+  if ('parts' in msg)
+    return msg.parts.map((p) => {
+      if (typeof p === 'string') return t.value[p]
+      return p.label ? t.value[p.label].trim() + ' ' + p.value : p.value
+    }).join(' · ')
   if ('refreshed' in msg) return t.value.refreshSummary + ' ' + msg.refreshed + ' / ' + msg.total
   return translateError(msg.error)
 }
@@ -622,7 +640,7 @@ function stopChecks() {
   void api?.CancelChecks().catch(() => {})
 }
 async function measure(rows: Entry[], full = false) {
-  if (job.value || !api) return
+  if (job.value || diagnosing.value || !api) return
   const mode = testMode.value
   if (mode === 'https' && service.value && service.value !== 'installed') return open('serviceNeed')
   const queue = rows.filter(canMeasure).map((s) => s.ID)
@@ -813,6 +831,183 @@ function theme(d: boolean) {
   dark.value = d
   localStorage.setItem('theme', d ? 'dark' : 'light')
 }
+const detailed = ref(false)
+const diagnosing = ref(false)
+let diagnosticEpoch = 0
+let runningEpoch = -1
+let generation = 0
+let noStats = false
+let samples = 0, peakUp = 0, peakDown = 0, lastActivity = ''
+function resetSamples() {
+  samples = peakUp = peakDown = 0
+  lastActivity = ''
+}
+function invalidateDiagnostics(silent = false) {
+  if (!silent && runningEpoch === diagnosticEpoch && detailed.value) log('diagStale', true)
+  diagnosticEpoch++
+  resetSamples()
+}
+watch([state, mode, revision, () => chosen.value?.ID], () => {
+  invalidateDiagnostics()
+  if (!connected.value) {
+    generation = 0
+    noStats = false
+  }
+}, { flush: 'sync' })
+function toggleDetails() {
+  detailed.value = !detailed.value
+  invalidateDiagnostics(true)
+  generation = 0
+  noStats = false
+  log(detailed.value ? 'logOn' : 'logOff')
+  if (detailed.value) logSummary()
+}
+// Reuse the overview's samples. Another poll would reset the rate interval.
+function logSample(rate: Rate | null) {
+  if (!detailed.value || !connected.value) return
+  if (!rate) {
+    if (!noStats) log('diagNoStats', true)
+    noStats = true
+    resetSamples()
+    return
+  }
+  if (noStats || generation !== rate.Generation) {
+    const changed = generation !== 0 && generation !== rate.Generation
+    if (changed) invalidateDiagnostics()
+    generation = rate.Generation
+    noStats = false
+    log({ parts: [{ label: changed ? 'diagRestart' : 'diagSession', value: '#' + generation }] })
+  }
+  peakUp = Math.max(peakUp, rate.Up)
+  peakDown = Math.max(peakDown, rate.Down)
+  if (++samples < 10) return
+  const activity = peakDown ? 'diagTraffic' : peakUp ? 'diagSent' : 'diagIdle'
+  if (activity !== lastActivity) {
+    const parts: LogPart[] = [activity]
+    if (peakUp || peakDown) parts.push({ value: '↓ ' + peakDown + ' B/s' }, { value: '↑ ' + peakUp + ' B/s' })
+    log({ parts }, activity === 'diagSent')
+    lastActivity = activity
+  }
+  samples = peakUp = peakDown = 0
+}
+function logNetwork(report: NetworkReport) {
+  if (/^v?\d+\.\d+\.\d+$/.test(report.NetworkVersion))
+    log({ parts: [{ value: 'zakopW ' + version.value }, { value: 'Network ' + report.NetworkVersion }] })
+  const labels = {
+    TUN: 'diagTun', Routes: 'diagRoutes', Driver: 'diagDriver',
+    Marker: 'diagMarker', LocalDNS: 'diagLocal', SystemDNS: 'diagSystem',
+  } as const
+  const results = {
+    ok: 'diagOK', failed: 'diagFailed', unknown: 'diagUnknown', timeout: 'testTimeout',
+    fake: 'diagFake', empty: 'diagEmpty', unexpected: 'diagUnexpected',
+  } as const
+  for (const key of Object.keys(labels) as (keyof typeof labels)[]) {
+    const result = report[key]
+    if (result) log({ parts: [labels[key], results[result]] }, result !== 'ok' && result !== 'fake')
+  }
+}
+async function copyReport() {
+  // Exclude free-form errors, catalog messages and UI toasts. Only the
+  // diagnostic builders above can produce structured journal parts.
+  const lines = ['zakopW ' + version.value]
+  for (const { time, message, bad } of [...logs.value].reverse()) {
+    if (typeof message === 'string') {
+      if (!message.startsWith('diag') && !['connected', 'disconnected', 'lost', 'waiting', 'logOn', 'logOff'].includes(message)) continue
+    } else if ('error' in message) {
+      if (!isKnownError(message.error)) continue
+    } else if (!('parts' in message)) continue
+    lines.push(time.toLocaleTimeString(language.value) + (bad ? '  !  ' : '  ') + messageText(message))
+  }
+  try {
+    if (!frame || !(await frame.ClipboardSetText(lines.join('\r\n')))) return notify('diagCopyFailed', true)
+    notify('reportCopied')
+  } catch {
+    notify('diagCopyFailed', true)
+  }
+}
+async function diagnose() {
+  if (!api || !connected.value || !detailed.value || diagnosing.value || busy.value || job.value) return
+  const epoch = diagnosticEpoch
+  runningEpoch = epoch
+  const id = chosen.value?.ID
+  diagnosing.value = true
+  logSummary()
+  log('diagBegin')
+  try {
+    const [network, site, proxy] = await Promise.allSettled([
+      api.DiagnoseNetwork(), api.CheckSite('cloudflare'),
+      id ? api.CheckConnections([id], 'https') : Promise.resolve([] as CheckResult[]),
+    ])
+    if (!detailed.value || epoch !== diagnosticEpoch) return
+    if (network.status === 'fulfilled') logNetwork(network.value)
+    else log('diagError', true)
+    if (site.status === 'fulfilled') logSite(0, site.value)
+    else log({ parts: [{ value: 'Cloudflare' }, 'diagUnknown'] }, true)
+    const check = proxy.status === 'fulfilled' ? proxy.value.find(r => r.ID === id) : undefined
+    const result = !check ? 'diagUnknown' : check.Millis > 0 ? 'diagOK' : check.Partial ? 'partialCheck' : 'diagFailed'
+    const parts: LogPart[] = ['diagProxy', result]
+    if (check && check.Millis > 0) parts.push({ value: check.Millis + ' ms' })
+    log({ parts }, result !== 'diagOK')
+  } catch {
+    if (detailed.value && epoch === diagnosticEpoch) log('diagError', true)
+  } finally {
+    runningEpoch = -1
+    diagnosing.value = false
+  }
+}
+function logSite(position: number, result: SiteResult) {
+  const status = {
+    ok: 'testSuccess', restricted: 'testRestricted', limited: 'testLimit', redirect: 'testRedirect',
+    failed: 'testFailed', dns: 'testDNS', timeout: 'testTimeout',
+  } as const
+  const parts: LogPart[] = [position ? { label: 'logSite', value: '#' + position } : { value: 'Cloudflare' }, status[result.State]]
+  if (result.Path) parts.push(result.Path === 'tun' ? 'testTunnel' : 'testOutside')
+  if (result.Status) parts.push({ value: 'HTTP ' + result.Status })
+  if (result.Millis) parts.push({ value: result.Millis + ' ms' })
+  log({ parts }, result.State !== 'ok')
+}
+function logSummary() {
+  if (detailed.value && !globalMode.value) {
+    const limit = 12
+    if (rules.value.length > limit) log({ parts: [{ label: 'diagMore', value: rules.value.length - limit }] })
+    for (let i = Math.min(rules.value.length, limit) - 1; i >= 0; i--) logRule(rules.value[i], i + 1)
+  }
+  const protocol = dns.value.protocol
+  const parts: LogPart[] = [state.value, mode.value, { value: 'DNS' },
+    protocol ? protocol === 'system' ? 'dnsSystem' : { value: protocols.value[protocol] } : 'dnsAuto']
+  if (!globalMode.value) {
+    if ((protocol && protocol !== 'system') || activeRules.value.some(r => r.domains.some(needsFullDNS)))
+      parts.push('logRootDNS')
+    parts.push({ label: 'rules', value: activeRules.value.length + '/' + rules.value.length })
+    for (const action of ['proxy', 'direct', 'block'] as const)
+      parts.push({ label: action, value: activeRules.value.filter(r => r.action === action).length })
+  }
+  if (detailed.value && dns.value.route) {
+    parts.push({ value: 'DNS' }, dns.value.route === 'proxy' ? 'dnsProxy' : 'direct')
+    if (dns.value.fallback) parts.push('dnsBackup')
+  }
+  log({ parts })
+  if (service.value === 'upgrade') log('serviceUpgradeNeeded', true)
+}
+function logRule(r: Rule, position: number) {
+  const parts: LogPart[] = [{ label: 'rule', value: position }, r.action]
+  const domains = conditions(r, 'domains').length
+  const missing = advancedMode.value && r.action === 'proxy' && r.connection && !ruleConnections.value.has(r.connection)
+  const empty = !domains && !r.processes.length && !r.prefixes.length
+  if (r.disabled) parts.push('logInactive')
+  else if (empty) parts.push('logNoMatch')
+  else {
+    parts.push({ value: 'EXE ' + r.processes.length }, { label: 'domains', value: domains }, { value: 'IP ' + r.prefixes.length })
+    for (const key of ['excludedDomains', 'processBypass'] as const) {
+      const count = conditions(r, key).length
+      if (count) parts.push({ label: key, value: count })
+    }
+    if (missing) parts.push('missingConnection')
+    if (detailed.value && conditions(r, 'excludedDomains').length && (r.processes.length || r.prefixes.length))
+      parts.push('diagExcluded')
+  }
+  log({ parts }, !r.disabled && (empty || !!missing))
+}
 function log(message: Message, bad = false) {
   logs.value.unshift({ message, bad, time: new Date() })
   logs.value.length = Math.min(200, logs.value.length)
@@ -977,6 +1172,7 @@ async function open(kind: string, n = '', v = '') {
 }
 function go(i: number) {
   if (busy.value) return
+  if (i === 3) editGlobal.value = globalMode.value
   page.value = i
   shownAddress.value = ''
   if (i === 1) filter.value = 'all'
@@ -996,6 +1192,9 @@ async function load() {
   mode.value = data.Mode ?? 'selective'
   advancedMode.value = data.AdvancedMode
   rules.value = data.Rules
+  globalRules.value = data.GlobalBypass?.rules ?? []
+  russiaDisabled.value = !!data.GlobalBypass?.russiaDisabled
+  russiaDomains.value = data.RussiaDomains
   state.value = data.State
   phase.value = data.State === 'waiting' ? ((await api.WaitPhase?.()) ?? '') : ''
   ready.value = true
@@ -1049,6 +1248,7 @@ async function power() {
     if (state.value === 'offline') return open('offline')
   }
   powering.value = true
+  if (detailed.value) log(stop ? 'diagStopping' : 'diagStarting')
   try {
     await perform(() => api!.Control(stop ? 'disconnect' : 'connect'), stop ? 'disconnected' : 'connected')
   } finally {
@@ -1111,13 +1311,13 @@ function keyFor(r: Rule) {
   return keys.get(r)!
 }
 function move(i: number, d: number) {
-  const next = [...rules.value]
+  const next = [...shownRules.value]
   const item = next.splice(i, 1)[0]
   next.splice(i + d, 0, item)
   return saveRules(next)
 }
 function toggleRule(i: number) {
-  const next = [...rules.value]
+  const next = [...shownRules.value]
   const rule = reactive({ ...next[i] })
   if (rule.disabled) delete rule.disabled
   else rule.disabled = true
@@ -1127,12 +1327,12 @@ function toggleRule(i: number) {
 }
 function confirmRemoval(i: number) {
   index.value = i
-  open('removeRule', rules.value[i].name || t.value.rule + (i + 1))
+  open('removeRule', shownRules.value[i].name || t.value.rule + (i + 1))
 }
 function edit(i = -1) {
   index.value = i
-  const r = rules.value[i]
-  action.value = r?.action ?? 'proxy'
+  const r = shownRules.value[i]
+  action.value = editGlobal.value ? 'direct' : r?.action ?? 'proxy'
   ruleConnection.value = r?.connection ?? ''
   for (const { key } of ruleFields.value) fields.value[key] = r?.[key]?.join('\n') || ''
   open('rule', r?.name ?? '')
@@ -1170,18 +1370,28 @@ async function commitRule() {
     problem.value = t.value.needCondition
     return
   }
-  const next = [...rules.value]
+  const next = [...shownRules.value]
   if (next[index.value]?.disabled) r.disabled = true
   next[index.value < 0 ? next.length : index.value] = r
   return saveRules(next)
 }
 async function saveRules(next: Rules) {
   if (busy.value) return
-  if (JSON.stringify(next) === JSON.stringify(rules.value)) return close()
+  if (JSON.stringify(next) === JSON.stringify(shownRules.value)) return close()
+  if (editGlobal.value) {
+    return perform(() => api!.SetGlobalBypass({ russiaDisabled: russiaDisabled.value, rules: next }), 'saved')
+  }
   busy.value = true
   try {
+    if (detailed.value) log('diagSaving')
     await api!.Save(next)
+    const previous = rules.value
     rules.value = next
+    logSummary()
+    if (next.length < previous.length) log({ parts: [{ label: 'removedRule', value: index.value + 1 }] })
+    else next.forEach((r, i) => {
+      if ((!detailed.value || i >= 12) && r !== previous[i]) logRule(r, i + 1)
+    })
     close()
     notify('saved')
   } catch (e) {
@@ -1241,8 +1451,9 @@ function submit() {
       if (nextMode.value === mode.value) return close()
       return perform(() => api!.SetMode(nextMode.value), 'updated')
     case 'removeRule':
-      return saveRules(rules.value.filter((_, i) => i !== index.value))
+      return saveRules(shownRules.value.filter((_, i) => i !== index.value))
     case 'reload':
+      if (detailed.value) log('diagReload')
       return perform(() => api!.Control('reload'), 'restarted')
     case 'edit': {
       const item = editing.value!
@@ -1358,8 +1569,15 @@ function controlWindow(action: WindowAction) {
   frame?.[action]()
 }
 let stopTray: (() => void) | undefined
+let stopRecovery: (() => void) | undefined
 let stopReleases: (() => void) | undefined
 onMounted(async () => {
+  stopRecovery = frame?.EventsOn?.('network-recovery', ({ Kind, Failure }) => {
+    if (!detailed.value) return
+    if (Kind === 'lost') return log('diagUplinkLost', true)
+    log({ parts: [Kind === 'reload' ? 'diagNetworkReload' : 'diagReconnect', Failure ? 'diagFailed' : 'diagOK'] }, !!Failure)
+    if (Failure && isKnownError(Failure)) log({ error: Failure }, true)
+  })
   stopReleases = frame?.EventsOn?.('release-checked', (info) => {
     if (!checkingRelease.value) release.value = info
   })
@@ -1432,6 +1650,7 @@ async function refreshStatus() {
   }
 }
 onUnmounted(() => {
+  stopRecovery?.()
   stopTray?.()
   stopReleases?.()
   window.removeEventListener('keydown', shortcut)
@@ -1614,7 +1833,7 @@ onUnmounted(() => {
           </button>
         </div>
         <div class="lower">
-          <Traffic :connected="connected" />
+          <Traffic :connected="connected" @sample="logSample" />
           <section class="panel summary">
             <div class="row">
               <h3>{{ t.rules }}</h3>
@@ -1985,21 +2204,37 @@ onUnmounted(() => {
       <section class="view rules" v-if="page === 3">
         <div class="row toolbar">
           <div>
-            <h3>{{ t.order }}</h3>
-            <small>{{ globalMode ? t.rulesInactive : t.orderHint }}</small>
+            <div class="tabs">
+              <button :disabled="busy" :class="{ selected: !editGlobal }" @click="editGlobal = false">{{ t.selective }}</button>
+              <button :disabled="busy" :class="{ selected: editGlobal }" @click="editGlobal = true">{{ t.globalRules }}</button>
+            </div>
+            <small v-if="!editGlobal">{{ globalMode ? t.rulesInactive : t.orderHint }}</small>
           </div>
           <button class="primary push" :disabled="!ready || busy" @click="edit()">
             <Plus :size="18" />{{ t.addRule }}
           </button>
         </div>
         <div class="scroll panel">
-          <div v-if="!rules.length" class="empty">
+          <template v-if="editGlobal">
+            <small class="global-hint">{{ t.globalRuleHint }}</small>
+            <div class="item rule" data-russia :class="{ inactive: russiaDisabled }">
+              <span class="position"><Globe2 :size="18" /></span>
+              <div class="ruleName">
+                <b>{{ t.russia }} · {{ t.builtIn }}</b>
+                <small>{{ russiaDomains.join(', ') }}</small>
+              </div>
+              <span class="badge direct"><MoveRight :size="15" />{{ t.direct }}</span>
+              <button class="pref-switch" role="switch" :aria-label="t.russia" :aria-checked="!russiaDisabled"
+                :disabled="busy" @click="toggleRussia"></button>
+            </div>
+          </template>
+          <div v-else-if="!rules.length" class="empty">
             <span class="tile"><Split /></span>
             <h3>{{ t.noRules }}</h3>
             <p>{{ t.combine }}</p>
           </div>
           <TransitionGroup name="reorder" tag="div">
-            <div class="item rule" v-for="(r, i) in rules" :key="keyFor(r)" :class="{ inactive: r.disabled }">
+            <div class="item rule" v-for="(r, i) in shownRules" :key="keyFor(r)" :class="{ inactive: r.disabled }">
               <span class="position">{{ i + 1 }}</span>
               <button class="ruleName" @click="edit(i)" :disabled="busy">
                 <b class="cut">{{ r.name || t.rule + (i + 1) }}</b>
@@ -2043,7 +2278,7 @@ onUnmounted(() => {
                   v-for="d in [-1, 1]"
                   :key="d"
                   class="icon"
-                  :disabled="busy || !rules[i + d]"
+                  :disabled="busy || !shownRules[i + d]"
                   :data-tip="d === -1 ? t.up : t.down"
                   :aria-label="d === -1 ? t.up : t.down"
                   @click="move(i, d)"
@@ -2072,17 +2307,31 @@ onUnmounted(() => {
             </div>
           </TransitionGroup>
         </div>
-        <small data-rule-notice>{{ globalMode ? t.interruptSelective : t.interrupt }}</small>
+        <small data-rule-notice>{{ editGlobal === globalMode ? t.interrupt : editGlobal ? t.inactiveGlobal : t.interruptSelective }}</small>
       </section>
 
       <section class="view" v-if="page === 4">
         <div class="row">
           <h3>{{ t.since }}</h3>
-          <button class="secondary push" @click="logs = []">
+          <button class="secondary push" @click="logSummary">{{ t.logSummary }}</button>
+          <button v-if="detailed" class="secondary" :aria-label="t.copyReport" :data-tip="t.copyReport" :disabled="!logs.length || diagnosing" @click="copyReport">
+            <Copy :size="18" />
+          </button>
+          <button class="secondary" @click="invalidateDiagnostics(true); logs = []">
             {{ t.clear }}
           </button>
         </div>
-        <div class="scroll panel">
+        <div class="row journal-tools">
+          <button class="pref-switch" role="switch" :aria-label="t.verboseLog" :aria-checked="detailed" @click="toggleDetails"></button>
+          <div>
+            <b>{{ t.verboseLog }}</b>
+            <small v-if="detailed">{{ connected ? t.diagHint : t.diagConnect }}</small>
+          </div>
+          <button v-if="detailed" class="secondary push" :disabled="!connected || diagnosing || busy || !!job" @click="diagnose">
+            {{ diagnosing ? t.testBusy : t.diagRun }}
+          </button>
+        </div>
+        <div class="scroll panel journal-list">
           <div v-if="!logs.length" class="empty"><ScrollText />{{ t.emptyLog }}</div>
           <div v-for="(l, i) in logs" :key="i" class="item">
             <small>{{ l.time.toLocaleTimeString(language) }}</small
@@ -2094,7 +2343,7 @@ onUnmounted(() => {
           </div>
         </div>
       </section>
-      <SiteTests v-show="page === 5" :session="[state, mode, chosen?.ID, revision].join('|')" />
+      <SiteTests v-show="page === 5" :session="[state, mode, chosen?.ID, revision].join('|')" @tested="logSite" />
       <section class="view scroll preferences" v-if="page === 6">
         <div class="panel">
           <div class="item">
@@ -2486,7 +2735,8 @@ onUnmounted(() => {
         <template v-else-if="dialog === 'rule'">
           <div class="ruleTop" :class="{ 'with-connection': showRuleConnection }">
             <label>{{ t.name }}<input v-model.trim="name" maxlength="96" :placeholder="t.example" /></label>
-            <div>
+            <span v-if="editGlobal" class="badge direct"><MoveRight :size="15" />{{ t.direct }}</span>
+            <div v-else>
               {{ t.action
               }}<Choice
                 :label="t.action"
@@ -2775,6 +3025,9 @@ onUnmounted(() => {
             <div class="row">
               {{ t.rules }}<b>{{ preview.rules.length }}</b>
             </div>
+            <div v-if="preview.global_bypass" class="row">
+              {{ t.globalRules }}<b>{{ preview.global_bypass.rules?.length ?? 0 }} · {{ t.russia }} {{ preview.global_bypass.russiaDisabled ? '−' : '+' }}</b>
+            </div>
             <div class="row">
               {{ t.mode }}<b>{{ t[preview.mode] }}</b>
             </div>
@@ -2848,7 +3101,7 @@ onUnmounted(() => {
         <p v-else-if="dialog !== 'import' && dialog !== 'move'">
           {{ t.reloadHint }}
         </p>
-        <small v-if="(dialog === 'rule' || dialog === 'removeRule') && connected && !globalMode">{{
+        <small v-if="(dialog === 'rule' || dialog === 'removeRule') && connected && editGlobal === globalMode">{{
           t.interrupt
         }}</small>
         <p v-if="problem" class="bad" role="alert">{{ problem }}</p>
