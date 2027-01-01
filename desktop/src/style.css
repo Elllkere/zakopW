@@ -534,6 +534,23 @@ header i {
 .hero p:not(.bad) {
   color: var(--sub);
 }
+.zapret-warning {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 6px;
+  font-weight: 600;
+}
+.zapret-warning:hover { text-decoration: underline; }
+.zapret-option {
+  user-select: all;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+dialog:has(.zapret-option) { width: 540px; }
 .cut .endpoint .member-ms { color:var(--blue); font-variant-numeric:tabular-nums; white-space:nowrap; }
 .cut .endpoint {
   display:block;

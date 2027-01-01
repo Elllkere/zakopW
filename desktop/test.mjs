@@ -219,7 +219,7 @@ try {
     let service = location.hash === '#upgrade' ? 'upgrade' : location.hash === '#portable' ? 'missing' : ''
     if (service) data.State = 'offline'
     data.RussiaDomains = ['.max.ru', '.oneme.ru', '.gosuslugi.ru', '.okcdn.ru', '.vk.ru', '.vk.com', '.mail.ru']
-    data.Version = '1.4.0'
+    data.Version = '1.4.2'
     data.Edition = service ? 'Portable' : 'Lab'
     const prefs = { AutoStart: false, CloseToTray: true }
     window.runtime = {
@@ -249,7 +249,7 @@ try {
         App: {
           CheckUpdate: async (force) => {
             window.forcedUpdateCheck = force
-            return window.mockRelease ?? { Status: 'current', Version: '1.4.0' }
+            return window.mockRelease ?? { Status: 'current', Version: '1.4.2' }
           },
           InstallUpdate: async (version) => {
             window.requestedVersion = version
@@ -413,6 +413,7 @@ try {
           },
           WaitPhase: async () => window.testPhase ?? 'service',
           Status: async () => data.State,
+          ZapretStatus: async () => window.zapretStatus ?? { Issue: '', Legacy: false, Service: false },
           Validate: async () => {},
           SetGlobalBypass: async (settings) => {
             data.GlobalBypass = JSON.parse(JSON.stringify(settings))
@@ -456,7 +457,7 @@ try {
           Browse: async () => 'C:\\Apps\\Player\\Player.exe',
           DiagnoseNetwork: async () => {
             window.diagnosticCalls = (window.diagnosticCalls ?? 0) + 1
-            return { NetworkVersion: '1.4.0', TUN: 'ok', Routes: 'ok', Driver: 'ok', Marker: 'ok', LocalDNS: 'timeout', SystemDNS: 'empty' }
+            return { NetworkVersion: '1.4.2', TUN: 'ok', Routes: 'ok', Driver: 'ok', Marker: 'ok', LocalDNS: 'timeout', SystemDNS: 'empty' }
           },
           Traffic: async () => {
             window.trafficCalls++
@@ -531,6 +532,46 @@ try {
     })
   }
   await page.getByText('Нидерланды', { exact: true }).waitFor()
+  await page.evaluate(() => {
+    window.zapretStatus = { Issue: 'missing', Legacy: false, Service: false }
+    window.dispatchEvent(new Event('focus'))
+  })
+  await click('Проверить настройки zapret')
+  await page.locator('dialog').getByText('В параметрах zapret2 нет исключения для TUN').waitFor()
+  await click('Скопировать параметр')
+  assert.equal(await page.evaluate(() => window.report),
+    '--wf-raw-filter="(not localAddr == 172.31.254.1 and not localAddr == fd73:616b:6f70::1)"')
+  await page.getByRole('status').click()
+  async function setZapret(Issue, Legacy, Service) {
+    await page.evaluate(report => {
+      window.zapretStatus = report
+      window.dispatchEvent(new Event('focus'))
+    }, { Issue, Legacy, Service })
+  }
+  await setZapret('saved', false, true)
+  await click('Исключение в настройках zapret')
+  await page.locator('dialog').getByText(/Проверена сохранённая команда службы/).waitFor()
+  assert.equal(await page.locator('dialog code').count(), 0)
+  await page.keyboard.press('Escape')
+  await setZapret('legacy', true, true)
+  await click('Проверить настройки zapret')
+  await page.locator('dialog').getByText(/--wf-save=filter.txt/).waitFor()
+  assert.doesNotMatch(await page.locator('dialog').innerText(), /--wf-raw-filter/)
+  await click('Скопировать условие')
+  assert.equal(await page.evaluate(() => window.report),
+    '(not localAddr == 172.31.254.1 and not localAddr == fd73:616b:6f70::1)')
+  await page.getByRole('status').click()
+  await setZapret('file', false, false)
+  await click('Проверить настройки zapret')
+  await page.locator('dialog').getByText(/Проверьте файл после @/).waitFor()
+  await page.keyboard.press('Escape')
+  await setZapret('changed', false, false)
+  await click('Проверить настройки zapret')
+  await page.locator('dialog').getByText(/Файл фильтра изменён после запуска/).waitFor()
+  assert.equal(await page.locator('dialog code').count(), 0)
+  await page.keyboard.press('Escape')
+  await setZapret('', false, false)
+  await button('Проверить настройки zapret').waitFor({ state: 'detached' })
   await page.waitForFunction(() => document.querySelector('.selectors img')?.naturalWidth > 0)
   assert.match(await page.locator('.selectors').innerText(), /Premium 01 · VLESS/)
   assert.doesNotMatch(await page.locator('.selectors').innerText(), /Амстердам/)
@@ -729,7 +770,7 @@ try {
   const report = await page.evaluate(() => window.report)
   assert.match(report, /Перезапуск после изменения сети или пробуждения · Проверка не пройдена/)
   assert.match(report, /Не удалось применить правила DNS в Windows/)
-  assert.match(report, /zakopW 1\.4\.0 · Network 1\.4\.0/)
+  assert.match(report, /zakopW 1\.4\.2 · Network 1\.4\.2/)
   assert.match(report, /Запрос через DNS клиента · Тайм-аут/)
   assert.doesNotMatch(report, /https?:|\.exe|example\.|Premium|youtube|claude/i)
   await page.getByRole('status').click()
@@ -1358,7 +1399,7 @@ try {
     await page.locator('.hero p').filter({ hasText: text }).waitFor()
   }
   const headerUpdate = page.locator('header [data-header-update]')
-  await page.evaluate(() => window.simulateRelease({ Status: 'available', Version: '1.4.2' }))
+  await page.evaluate(() => window.simulateRelease({ Status: 'available', Version: '1.4.4' }))
   assert.equal(await headerUpdate.count(), 0)
   await page.goto(new URL('./ui/dist/index.html#portable', import.meta.url).href)
   await page.reload()
@@ -1366,21 +1407,21 @@ try {
   await shot('idle-dark')
   assert.equal(await page.evaluate(() => window.forcedUpdateCheck), false)
   assert.equal(await headerUpdate.count(), 0)
-  await page.evaluate(() => window.simulateRelease({ Status: 'available', Version: '1.4.2' }))
+  await page.evaluate(() => window.simulateRelease({ Status: 'available', Version: '1.4.4' }))
   await page.locator('header [data-header-update] + [aria-label="Reload"]').waitFor()
-  await button('Обновить zakopW · v1.4.2').click()
-  await page.locator('dialog').getByText('Обновить v1.4.2', { exact: true }).waitFor()
+  await button('Обновить zakopW · v1.4.4').click()
+  await page.locator('dialog').getByText('Обновить v1.4.4', { exact: true }).waitFor()
   assert.equal(await page.evaluate(() => window.requestedVersion), undefined)
-  await page.evaluate(() => window.simulateRelease({ Status: 'available', Version: '1.4.1' }))
+  await page.evaluate(() => window.simulateRelease({ Status: 'available', Version: '1.4.3' }))
   await page.locator('dialog .primary').click()
   await page.locator('dialog [role=alert]').filter({ hasText: 'проверить пакет' }).waitFor()
-  assert.equal(await page.evaluate(() => window.requestedVersion), '1.4.2')
+  assert.equal(await page.evaluate(() => window.requestedVersion), '1.4.4')
   await page.keyboard.press('Escape')
-  await page.evaluate(() => window.simulateRelease({ Status: 'failed', Version: '1.4.1' }))
-  await button('Обновить zakopW · v1.4.1').waitFor()
+  await page.evaluate(() => window.simulateRelease({ Status: 'failed', Version: '1.4.3' }))
+  await button('Обновить zakopW · v1.4.3').waitFor()
   await page.evaluate(() => {
     delete window.requestedVersion
-    window.simulateRelease({ Status: 'current', Version: '1.4.0' })
+    window.simulateRelease({ Status: 'current', Version: '1.4.2' })
   })
   await headerUpdate.waitFor({ state: 'detached' })
   await click('Подключения')
@@ -1402,13 +1443,13 @@ try {
   await click('Открыть настройки')
   await page.locator('[data-setup]').waitFor()
   await page.locator('[data-app-update]').filter({ hasText: 'актуальная версия' }).waitFor()
-  await page.evaluate(() => (window.mockRelease = { Status: 'available', Version: '1.4.2' }))
+  await page.evaluate(() => (window.mockRelease = { Status: 'available', Version: '1.4.4' }))
   await page.locator('[data-check-update]').click()
   await page.locator('[data-install-update]').click()
   assert.equal(await page.evaluate(() => window.forcedUpdateCheck), true)
   await page.locator('dialog .primary').click()
   await page.locator('dialog [role=alert]').filter({ hasText: 'проверить пакет' }).waitFor()
-  assert.equal(await page.evaluate(() => window.requestedVersion), '1.4.2')
+  assert.equal(await page.evaluate(() => window.requestedVersion), '1.4.4')
   await page.keyboard.press('Escape')
   await shot('portable')
   await page.locator('[data-setup]').click()

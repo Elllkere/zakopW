@@ -182,7 +182,9 @@ func watch(ctx context.Context, path string, p policy.Plan, table routes.Table, 
 	}
 	var dnsExited <-chan struct{}
 	var dnsStalled <-chan struct{}
-	if mode == "lab-dns" {
+	// The standalone lab can publish preloaded DNS sets during a live
+	// edit. Managed sessions replace the core when the rules change.
+	if mode == "lab-dns" && (ready == nil || p.NeedsLocalDNS()) {
 		marker := p.DomainMarker()
 		if e := waitSet(ctx, marker, p.FakeRange4(), "127.0.0.1:53"); e != nil {
 			return errors.Join(desk.ErrLocalDNS, e)
@@ -194,7 +196,7 @@ func watch(ctx context.Context, path string, p policy.Plan, table routes.Table, 
 		}
 		defer func() { err = errors.Join(err, dns.close()) }()
 		dnsExited = dns.done
-		if ready != nil && len(p.DNSNamespaces()) != 0 {
+		if ready != nil {
 			// A managed session replaces its entire core on rule changes.
 			// Never probe an old marker during a live lab ruleset update.
 			monitor, stop := context.WithCancel(ctx)

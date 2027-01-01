@@ -81,6 +81,7 @@ import {
   type State,
   type SiteResult,
   type NetworkReport,
+  type ZapretReport,
   type Rate,
   type Entry,
   type ConnectionGroup,
@@ -417,6 +418,58 @@ function messageText(msg: Message) {
   return translateError(msg.error)
 }
 const logs = ref<{ time: Date; message: Message; bad: boolean }[]>([])
+const zapretCondition = '(not localAddr == 172.31.254.1 and not localAddr == fd73:616b:6f70::1)'
+const zapretMessages = {
+  missing: 'diagZapretMissing', unknown: 'diagZapretUnknown',
+  legacy: 'diagZapretLegacy', custom: 'diagZapretCustom',
+  raw: 'diagZapretRaw', file: 'diagZapretFile', changed: 'diagZapretChanged', saved: 'diagZapretSaved',
+} as const
+const zapret = ref<ZapretReport>()
+const zapretDialog = ref<ZapretReport>()
+const zapretInfoOnly = computed(() => zapretDialog.value?.Issue === 'saved' || zapretDialog.value?.Issue === 'changed')
+const zapretOption = computed(() => zapretDialog.value?.Issue === 'missing'
+  ? `--wf-raw-filter="${zapretCondition}"` : zapretCondition)
+function showZapret() {
+  zapretDialog.value = zapret.value
+  return open('zapret')
+}
+function logZapret() {
+  const report = zapret.value
+  if (!report?.Issue) return
+  const parts: LogPart[] = [{ value: report.Legacy ? 'zapret 1' : 'zapret 2' }]
+  if (report.Service) parts.push('diagZapretService')
+  parts.push(zapretMessages[report.Issue])
+  log({ parts }, report.Issue !== 'saved')
+}
+const checkZapret = computed(() => ready.value && !globalMode.value &&
+  activeRules.value.some(r => r.action === 'proxy' && r.processes.length > 0))
+let checkingZapret = false
+async function refreshZapret() {
+  if (!api || checkingZapret || !checkZapret.value) return
+  checkingZapret = true
+  try {
+    const result = await api.ZapretStatus()
+    const last = zapret.value
+    if (!checkZapret.value || (result.Issue === last?.Issue && result.Legacy === last.Legacy && result.Service === last.Service)) return
+    zapret.value = result
+    logZapret()
+  } catch {
+    // An unavailable local check must not change the connection state.
+  } finally {
+    checkingZapret = false
+  }
+}
+watch(checkZapret, enabled => {
+  if (enabled) void refreshZapret()
+  else zapret.value = undefined
+})
+async function copyZapret() {
+  if (zapretInfoOnly.value) return close()
+  if (frame && await frame.ClipboardSetText(zapretOption.value).catch(() => false)) {
+    close()
+    notify('zapretCopied')
+  } else problem.value = t.value.zapretCopyFailed
+}
 const folders = ref<ConnectionGroup[]>([])
 const filter = ref('all'),
   destination = ref('')
@@ -967,6 +1020,7 @@ function logSite(position: number, result: SiteResult) {
   log({ parts }, result.State !== 'ok')
 }
 function logSummary() {
+  logZapret()
   if (detailed.value && !globalMode.value) {
     const limit = 12
     if (rules.value.length > limit) log({ parts: [{ label: 'diagMore', value: rules.value.length - limit }] })
@@ -1408,6 +1462,8 @@ function submit() {
   const v = input.value.trim(),
     n = name.value.trim()
   switch (dialog.value) {
+    case 'zapret':
+      return copyZapret()
     case 'installRelease':
       return installRelease(n)
     case 'serviceNeed':
@@ -1507,6 +1563,7 @@ async function browse() {
   }
 }
 const titles = computed<Record<string, string>>(() => ({
+  zapret: t.value.zapretTitle,
   lan: t.value.lanEnable,
   provider: editingDNS.value ? t.value.dnsEdit : t.value.dnsNew,
   dns: t.value.dnsTitle,
@@ -1531,6 +1588,8 @@ const titles = computed<Record<string, string>>(() => ({
   reload: t.value.reloadQuestion,
 }))
 const labels = computed<Record<string, string>>(() => ({
+  zapret: zapretInfoOnly.value ? t.value.ok :
+    zapretDialog.value?.Issue === 'missing' ? t.value.zapretCopy : t.value.zapretCopyCondition,
   lan: t.value.apply,
   remove: t.value.remove,
   group: t.value.save,
@@ -1612,6 +1671,7 @@ onMounted(async () => {
 })
 async function refreshStatus() {
   if (checking || busy.value || !ready.value || !api) return
+  if (!waiting.value && !document.hidden) void refreshZapret()
   checking = true
   try {
     const next = await api.Status()
@@ -1782,6 +1842,12 @@ onUnmounted(() => {
               }}
             </h2>
             <p v-if="powerError" class="bad">{{ messageText(powerError) }}</p>
+            <button v-else-if="zapret?.Issue && !waiting && !powering" class="zapret-warning"
+              :class="{ bad: zapret.Issue !== 'saved' }" :disabled="busy" @click="showZapret">
+              <template v-if="zapret.Issue === 'saved'"><Info :size="16" />{{ t.zapretServiceInfo }}</template>
+              <template v-else><AlertTriangle :size="16" />{{ t.zapretAction }}</template>
+              <ChevronRight :size="15" />
+            </button>
             <p v-else>
               {{
                 !ready
@@ -3055,6 +3121,20 @@ onUnmounted(() => {
           </div>
           <small v-if="connected">{{ t.reloadHint }}</small>
         </template>
+        <template v-else-if="dialog === 'zapret' && zapretDialog?.Issue">
+          <b :class="{ bad: zapretDialog.Issue !== 'saved' }">{{ t[zapretMessages[zapretDialog.Issue]] }}</b>
+          <small v-if="zapretDialog.Service">{{ t.zapretServiceHint }}</small>
+          <template v-if="!zapretInfoOnly">
+            <p>{{ t.zapretImpact }}</p>
+            <p v-if="zapretDialog.Issue === 'file'">{{ t.zapretFileHint }}</p>
+            <p v-else-if="zapretDialog.Issue === 'raw'">{{ t.zapretRaw }}</p>
+            <p v-else-if="zapretDialog.Legacy">{{ t.zapretLegacy }}</p>
+            <p v-else>{{ zapretDialog.Issue === 'missing' ? t.zapretEdit : t.zapretManual }}</p>
+            <code class="zapret-option">{{ zapretOption }}</code>
+            <small v-if="!zapretDialog.Legacy && zapretDialog.Issue !== 'raw'">{{ t.zapretMerge }}</small>
+          </template>
+          <p v-if="zapretDialog.Issue !== 'saved'">{{ t.zapretRestart }}</p>
+        </template>
         <template v-else-if="dialog === 'mode'">
           <button
             v-for="id in ['selective', 'global'] as const"
@@ -3106,7 +3186,7 @@ onUnmounted(() => {
         }}</small>
         <p v-if="problem" class="bad" role="alert">{{ problem }}</p>
         <div class="row end">
-          <button v-if="dialog !== 'offline'" class="secondary" type="button" :disabled="busy" @click="close">
+          <button v-if="dialog !== 'offline' && !(dialog === 'zapret' && zapretInfoOnly)" class="secondary" type="button" :disabled="busy" @click="close">
             {{ t.cancel }}
           </button>
           <button class="primary" :disabled="busy || (dialog === 'edit' && !!editIssue)">

@@ -59,7 +59,11 @@ func coreConfig(p policy.Plan) (policy.Object, []string, error) {
 	if p.FakeRange4() != policy.Fake4 {
 		return nil, nil, errors.New("reserved FakeIP range")
 	}
-	cfg, err := p.XrayCore(53, trialOrdered)
+	port := 0
+	if p.NeedsLocalDNS() {
+		port = 53
+	}
+	cfg, err := p.XrayCore(port, trialOrdered)
 	if err == nil && !layout.Pilot && layout.ControllerAllowed() && os.Getenv("ZAKOPW_LAB_TRACE") == "1" {
 		cfg["log"].(policy.Object)["loglevel"] = "info"
 	}

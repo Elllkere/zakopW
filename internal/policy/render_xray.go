@@ -35,6 +35,8 @@ func excludedIPs(pools []netip.Prefix) []string {
 	return excluded
 }
 
+// A zero dnsPort omits the selective loopback listener. The internal DNS
+// client and FakeIP pools are still needed for routing and cached addresses.
 func (p Plan) XrayCore(dnsPort int, ordered bool) (Object, error) {
 	type obj = Object
 	proxy := p.Proxy
@@ -64,7 +66,10 @@ func (p Plan) XrayCore(dnsPort int, ordered bool) (Object, error) {
 	dnsOut := obj{}
 	out := []obj{proxy, {"protocol": "dns", "tag": "dns-out", "settings": dnsOut}}
 	out = append(out, dnsExits...)
-	rules := append([]obj{dnsRule}, dnsRoutes...)
+	rules := dnsRoutes
+	if p.Mode == "global" || dnsPort != 0 {
+		rules = append([]obj{dnsRule}, rules...)
+	}
 	routing := obj{}
 	cfg := obj{"log": obj{"loglevel": "warning"}, "dns": dns}
 	pools := []netip.Prefix{netip.MustParsePrefix(RouterFake4)}
@@ -91,8 +96,10 @@ func (p Plan) XrayCore(dnsPort int, ordered bool) (Object, error) {
 			dnsOut["rules"] = []obj{{"qType": 28, "action": "return", "rCode": 0}}
 		}
 	} else {
-		in = append(in, obj{"tag": "lab-dns", "listen": "127.0.0.1", "port": dnsPort, "protocol": "dokodemo-door", "settings": obj{"address": p.Resolver.String(), "port": 53, "network": "tcp,udp"}})
-		dnsRule["inboundTag"] = []string{"lab-dns"}
+		if dnsPort != 0 {
+			in = append(in, obj{"tag": "lab-dns", "listen": "127.0.0.1", "port": dnsPort, "protocol": "dokodemo-door", "settings": obj{"address": p.Resolver.String(), "port": 53, "network": "tcp,udp"}})
+			dnsRule["inboundTag"] = []string{"lab-dns"}
+		}
 		marker := p.DomainMarker()
 		names := append([]string{"full:" + marker}, p.XrayDomains()...)
 		dns["servers"] = append([]obj{{"address": "fakedns", "domains": names, "skipFallback": true}}, servers...)

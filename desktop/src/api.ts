@@ -112,6 +112,11 @@ export type DNS = {
 export type Mode = 'selective' | 'global'
 export type State = 'waiting' | 'offline' | 'connected' | 'disconnected'
 export type Rate = { Generation: number; Down: number; Up: number }
+export type ZapretReport = {
+  Issue: '' | 'missing' | 'legacy' | 'custom' | 'unknown' | 'raw' | 'file' | 'changed' | 'saved'
+  Legacy: boolean
+  Service: boolean
+}
 export type NetworkReport = { NetworkVersion: string } & Record<
   'TUN' | 'Routes' | 'Driver' | 'Marker' | 'LocalDNS' | 'SystemDNS',
   '' | 'ok' | 'timeout' | 'failed' | 'empty' | 'unexpected' | 'fake' | 'unknown'
@@ -219,6 +224,7 @@ type Desktop = {
   Control(action: string): Promise<void>
   WaitPhase?(): Promise<string>
   Status(): Promise<State>
+  ZapretStatus(): Promise<ZapretReport>
   Traffic(): Promise<Rate>
   DiagnoseNetwork(): Promise<NetworkReport>
 }

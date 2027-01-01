@@ -35,6 +35,72 @@ func TestValidationRoots(t *testing.T) {
 	}
 }
 
+func TestSelectiveLoopbackDNS(t *testing.T) {
+	if !trialOrdered {
+		t.Skip("ordered rules require the rules build")
+	}
+	for _, tc := range []struct {
+		name     string
+		dns      policy.DNSSettings
+		domains  []string
+		listener bool
+	}{
+		{"auto", policy.DNSSettings{}, nil, false},
+		{"system", policy.DNSSettings{Protocol: "system"}, nil, false},
+		{"manual", policy.DNSSettings{Protocol: "https", Provider: "google", Route: "direct"}, nil, true},
+		{"domain", policy.DNSSettings{}, []string{"domain:example.test"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := policy.Compile(policy.Config{
+				Mode: "selective", Server: netip.MustParseAddrPort("203.0.113.1:1080"),
+				Resolver: netip.MustParseAddr("10.0.2.3"), DNS: tc.dns,
+				Rules: []policy.Rule{{Action: "proxy", Processes: []string{"player.exe"},
+					ProcessBypass: []string{"domain:except.test"}, Domains: tc.domains}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, err = p.LiveDNS()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg, _, err := coreConfig(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			in := cfg["inbounds"].([]policy.Object)
+			if tc.listener {
+				if len(in) != 2 || in[1]["listen"] != "127.0.0.1" || in[1]["port"] != 53 {
+					t.Fatal("missing local DNS listener")
+				}
+			} else if len(in) != 1 || in[0]["tag"] != "capture" {
+				t.Fatal("unexpected local DNS listener")
+			}
+			rows := cfg["routing"].(policy.Object)["rules"].([]policy.Object)
+			for _, row := range rows {
+				tags, _ := row["inboundTag"].([]string)
+				if len(tags) == 0 || !tc.listener && slices.Contains(tags, "lab-dns") {
+					t.Fatal("unscoped or stale DNS route", row)
+				}
+			}
+			if cfg["fakedns"] == nil || !slices.Contains(p.ProcessNames, "player.exe") {
+				t.Fatal("lost cached FakeIP support or process capture")
+			}
+			if core := os.Getenv("ZAKOPW_XRAY_VALIDATE"); core != "" {
+				raw, err := json.Marshal(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cmd := exec.Command(core, "run", "-test", "-config", "stdin:", "-format", "json")
+				cmd.Stdin = bytes.NewReader(validationRoots(core, raw))
+				if output, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("%v %s", err, output)
+				}
+			}
+		})
+	}
+}
+
 func TestTrialOrdered(t *testing.T) {
 	const link = "vless://384e2db8-42b6-49ad-9a7c-542ef2d03152@test.example:443?security=tls&encryption=none&type=tcp"
 	v, err := profiles.ParseTrialVLESS(link)

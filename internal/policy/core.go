@@ -28,6 +28,12 @@ func (p Plan) DNSNamespaces() []string {
 
 type Object = map[string]any
 
+// Managed selective sessions only need a loopback listener and a DNS
+// lease when Windows must actually send queries to the core.
+func (p Plan) NeedsLocalDNS() bool {
+	return p.Mode == "selective" && len(p.DNSNamespaces()) != 0
+}
+
 func (p Plan) SameDomains(other Plan) bool {
 	return slices.Equal(p.Domains, other.Domains) && slices.Equal(p.filteredDNS, other.filteredDNS)
 }

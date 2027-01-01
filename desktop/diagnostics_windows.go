@@ -122,11 +122,13 @@ func (a *App) DiagnoseNetwork() (NetworkReport, error) {
 			if err == nil {
 				report.Routes = verified(table.CheckInstalled(p.Routes))
 			}
-			resolver := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-				return new(net.Dialer).DialContext(ctx, network, "127.0.0.1:53")
-			}}
-			wg.Go(func() { report.Marker = probeDNS(a.ctx, resolver, p.DomainMarker(), true) })
-			wg.Go(func() { report.LocalDNS = probeDNS(a.ctx, resolver, name, false) })
+			if p.NeedsLocalDNS() {
+				resolver := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+					return new(net.Dialer).DialContext(ctx, network, "127.0.0.1:53")
+				}}
+				wg.Go(func() { report.Marker = probeDNS(a.ctx, resolver, p.DomainMarker(), true) })
+				wg.Go(func() { report.LocalDNS = probeDNS(a.ctx, resolver, name, false) })
+			}
 		}
 	} else if err == nil {
 		report.Routes = verified(table.CheckGlobal())
